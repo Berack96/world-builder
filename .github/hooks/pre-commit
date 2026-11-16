@@ -1,0 +1,8 @@
+#!/bin/bash
+
+# Block the commit if the code is not formatted correctly.
+if ! mise run lint:check; then
+  echo "🛑 ERROR: commit blocked by 'mise run lint:check' (wrong formatting, or mise not available). Run 'mise run lint' and try again."
+  exit 1
+fi
+exit 0

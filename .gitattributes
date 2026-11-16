@@ -1,0 +1,2 @@
+# Normalize to LF every file git considers text.
+* text=auto eol=lf

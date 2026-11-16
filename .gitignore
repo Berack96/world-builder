@@ -1,0 +1,11 @@
+# Local environment variables (the versioned template is .env.example)
+.env
+
+# Operating system
+.DS_Store
+Thumbs.db
+*:Zone.Identifier
+
+# Claude Code: personal settings and session worktrees
+.claude/settings.local.json
+.claude/worktrees/
