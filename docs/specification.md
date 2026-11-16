@@ -8,7 +8,7 @@ The goal is a standalone Rust crate, `world-builder`, that generates complete pl
 
 ### Design Pillars
 
-1. **Metric Graph Abstraction (`WorldGraph`):** The simulation algorithms must never assume a 2D Cartesian grid, a regular hexagonal grid or a sphere. They work only on an undirected graph (represented as symmetric directed edges) enriched with precomputed metric and differential properties (areas $A_i$, distances $d_{ij}$, shared side lengths $l_{ij}$, edge directions $\hat{u}_{ij}$).
+1. **Metric Graph Abstraction (`WorldGraph`):** The simulation algorithms must never assume a 2D Cartesian grid, a regular hexagonal grid or a sphere. They work only on an undirected graph (represented as symmetric directed edges) enriched with precomputed metric and differential properties (areas $A_i$, distances $d_{ij}$, shared side lengths $l_{ij}$, edge directions $\hat{u}_{ij}$). The adjacency and the generic graph algorithms (Dijkstra, BFS, connected components, ...) come from the `bergraph` library (§7); `world-builder` adds the geometry and the geophysics on top of it.
 
 2. **Typed Topological Presets (`Tessellation`):** To avoid geometrically impossible combinations (e.g. a sphere tessellated only with hexagons violates the Euler characteristic $\chi = V - E + F = 2$), the user selects a valid structural preset bounded by a maximum number of cells (`max_cells`), choosing between:
    * **Regular or Perturbed (*Jittered*) Grids:** fixed combinatorial topology, with the option to randomly perturb the centers (`jitter`) to break the checkerboard effect while keeping cells nearly uniform.
@@ -27,6 +27,7 @@ The goal is a standalone Rust crate, `world-builder`, that generates complete pl
 The crate must expose an ergonomic API based on the Builder pattern, separating the construction of the topology from the physical simulation. The structs below show the data layout: in the implementation the fields of `WorldGraph` are private and exposed through read-only accessors, so that consumers cannot break its invariants.
 
 ```rust
+use bergraph::{Graph, graph_edges::AdjCsr};
 use glam::Vec3; // with glam's "serde" feature
 use serde::{Deserialize, Serialize};
 
@@ -76,11 +77,11 @@ pub struct WorldGraph {
     tessellation: Tessellation,
     cell_count: u32,
 
-    // --- Adjacency in Compressed Sparse Row (CSR) format ---
-    /// Offset in `edge_to` for every cell (length: cell_count + 1).
-    cell_edge_offsets: Vec<u32>,
-    /// Destination cell j of every half-edge e = (i -> j).
-    edge_to: Vec<CellId>,
+    // --- Adjacency: bergraph graph with Compressed Sparse Row storage ---
+    /// Vertex i is cell `CellId(i)`, and its payload is that `CellId`, so that bergraph's vertex
+    /// filters can read the SoA fields below. Every half-edge (i -> j) is stored once, with
+    /// its `EdgeId` as payload: the edge fields below are indexed by it, keeping them SoA.
+    topology: Graph<CellId, AdjCsr<EdgeId, u32>>,
     /// Opposite twin half-edge (j -> i) of every half-edge (i -> j).
     edge_twin: Vec<EdgeId>,
 
@@ -244,6 +245,7 @@ When writing the Rust modules, strictly respect the following legal separation:
   * Humidity diffusion and rain shadow model (`climate/humidity.rs`).
   * Biome classification matrices (`biome.rs`).
 * **`Mindwerks/plate-tectonics` (LGPL-3.0 License):** **Copying or translating its C++ source code is strictly forbidden**: a translation to Rust would be a derivative work and would have to be distributed under the LGPL-3.0. Its algorithm is also a different one: a raster simulation where plates move and collide on a heightmap, described in Lauri Viitanen's thesis *Physically Based Terrain Generation: Procedural Heightmap Generation Using Plate Tectonics* (2012). The `tectonics/` module of this library is instead a kinematic model on the plate margins (§4, Stage 2), designed directly on `WorldGraph`; the thesis is background reading only.
+* **Graph Library (`bergraph`):** Its license must allow distributing `world-builder` under MIT (MIT or Apache-2.0); a copyleft license such as AGPL-3.0 would bind every user of `world-builder` to its terms.
 * **Triangulation (`delaunator` - ISC License):** Freely usable to build the `Voronoi*` meshes on the plane, torus, ring and projected sphere.
 
 ## 6. Technical Challenges, Invariants and Code Standards
@@ -286,12 +288,23 @@ When writing the Rust modules, strictly respect the following legal separation:
 1. **No Engine Dependencies:** The crate depends on no rendering or game engine, and reads no files: configuration comes in as `WorldgenConfig`, the result goes out as `GeneratedWorld`.
 2. **Rendering Data Included:** `WorldGraph` exposes the dual mesh (`dual_vertices` / `cell_polygon_vertices`, already ordered counterclockwise), so engine bindings (e.g. Godot through `gdext`) can build meshes without recomputing geometry. The bindings live in the consumer projects, not in this crate.
 3. **Game Logic Outside:** Resources, fauna, sites and spawn points are computed by the consumers with the placement helpers of Stage 7.
+4. **Graph Library (`bergraph`):** The adjacency of `WorldGraph` is a `bergraph::Graph` with `AdjCsr` storage, built once from the full edge list (stable counting sort: each cell keeps its neighbors in insertion order, which keeps the visits deterministic). `world-builder` uses its visits wherever they fit and implements the geophysical algorithms itself:
+   * **From `bergraph`:** `MultiSourceDijkstra` (plate partitioning, distance from a set of cells such as the coast), `Dijkstra` and `Bfs`, `ConnectedComponents` on filtered views (region segmentation), vertex and edge filters (e.g. land only, one plate only).
+   * **In `world-builder`:** Priority-Flood, flow accumulation and Strahler order (the drainage network is a forest given by the steepest descent, ordered by elevation), finite volume operators, Lloyd relaxation.
+   * **Required from `bergraph`** before the stages that need them:
+     * a permissive license and a crates.io release under the name `bergraph` (§5);
+     * a public way to build a `Graph` from vertices and a full edge list in one step;
+     * Dijkstra and multi-source Dijkstra with an edge cost given by a closure, since costs depend on data outside the edge payload (noise-perturbed $d_{ij}$ in plate partitioning);
+     * Dijkstra bounded by a maximum distance, for neighborhood queries and graph Poisson-disk sampling without visiting the whole graph;
+     * `Send + Sync` vertex and edge filters, so that filtered views can be shared between `rayon` threads;
+     * heap ordering with `total_cmp` instead of `partial_cmp`, and ties broken deterministically in the single-source Dijkstra too.
 
 ## 8. Operational Checklist
 
 ### Phase 0: Crate Setup
 
-* [ ] Create the crate with its dependencies (`glam` with `serde`, `serde`, `delaunator`, `libm`, `ordered-float`, optional `rayon` behind the `parallel` feature) and the lint configuration.
+* [ ] Add the missing `bergraph` features listed in §7.4 (in the `bergraph` repository).
+* [ ] Create the crate with its dependencies (`bergraph`, `glam` with `serde`, `serde`, `delaunator`, `libm`, `ordered-float`, optional `rayon` behind the `parallel` feature) and the lint configuration.
 * [ ] Define `WorldgenConfig` with defaults and `WorldgenError`.
 * [ ] Add complete doc comments to the public modules and structs.
 
