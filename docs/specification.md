@@ -1,116 +1,116 @@
-# Specifica Tecnica Completa: Libreria Rust di Generazione Planetaria Multi-Topologia
+# Technical Specification: Multi-Topology Planet Generation Library
 
-> **Istruzioni per l'LLM:** Questo documento costituisce la specifica architetturale, matematica e operativa per estrarre e generalizzare il motore di generazione procedurale del mondo di `CivGame` (`native/crates/civ_worldgen` e schemi `config/worldgen/*.yaml`) in una libreria Rust pura, deterministica, data-driven e indipendente dal motore di rendering, capace di operare su multiple topologie spaziali — sia regolari che perturbate o completamente irregolari — tramite un'unica pipeline su grafo metrico.
+> **Instructions for the LLM:** This document is the architectural, mathematical and operational specification for extracting the procedural world generation engine of `CivGame` (`native/crates/civ_worldgen` and the `config/worldgen/*.yaml` schemas) and generalizing it into `world-builder`: a pure, deterministic, data-driven Rust library, independent of any rendering engine, able to work on multiple spatial topologies — regular, perturbed or fully irregular — through a single pipeline on a metric graph.
 
-## 1. Visione e Principi Architetturali
+## 1. Vision and Architectural Principles
 
-L'obiettivo è costruire un crate Rust standalone (es. `hexaworld` o `civ_worldgen` pubblicato separatamente) che generi pianeti e mondi completi — dalla tassellazione geometrica fino a tettonica, elevazione, idrologia, clima, correnti marine, biomi, regioni geografiche e distribuzione di risorse/siti — supportando diverse topologie e gradi di organicità attraverso una singola implementazione degli algoritmi geofisici.
+The goal is a standalone Rust crate, `world-builder`, that generates complete planets and worlds — from the geometric tessellation up to tectonics, elevation, hydrology, climate, ocean currents, biomes, geographic regions and the distribution of resources/sites — supporting different topologies and degrees of organicity through a single implementation of the geophysical algorithms.
 
-### Pilastri Progettuali
+### Design Pillars
 
-1. **Astrazione su Grafo Metrico (`WorldGraph`):** Gli algoritmi di simulazione non devono mai assumere una griglia cartesiana 2D, una griglia esagonale regolare né una sfera. Operano esclusivamente su un grafo non orientato (rappresentato come archi diretti simmetrici) arricchito da proprietà metriche e differenziali pre-calcolate (aree $A_i$, distanze $d_{ij}$, lunghezze dei lati condivisi $l_{ij}$).
+1. **Metric Graph Abstraction (`WorldGraph`):** The simulation algorithms must never assume a 2D Cartesian grid, a regular hexagonal grid or a sphere. They work only on an undirected graph (represented as symmetric directed edges) enriched with precomputed metric and differential properties (areas $A_i$, distances $d_{ij}$, shared side lengths $l_{ij}$).
 
-2. **Preset Topologici Tipizzati (`Tessellation`):** Per evitare combinazioni geometricamente impossibili (es. una sfera tassellata interamente con esagoni viola la caratteristica di Eulero $\chi = V - E + F = 2$), l'utente seleziona un preset strutturale valido vincolato da un limite massimo di celle (`max_cells`), scegliendo tra:
-   * **Griglie Regolari o Perturbate (*Jittered*):** topologia combinatoria fissa con possibilità di perturbare casualmente i centri (`jitter`) per rompere l'effetto scacchiera mantenendo celle quasi-uniformi.
-   * **Tassellazioni Libere (*Irregular Voronoi / Blue Noise*):** nessun reticolo sottostante; i centri vengono campionati tramite *Poisson Disk Sampling* e rilassati tramite algoritmo di Lloyd, producendo celle poligonali convessi completamente organiche.
+2. **Typed Topological Presets (`Tessellation`):** To avoid geometrically impossible combinations (e.g. a sphere tessellated only with hexagons violates the Euler characteristic $\chi = V - E + F = 2$), the user selects a valid structural preset bounded by a maximum number of cells (`max_cells`), choosing between:
+   * **Regular or Perturbed (*Jittered*) Grids:** fixed combinatorial topology, with the option to randomly perturb the centers (`jitter`) to break the checkerboard effect while keeping cells nearly uniform.
+   * **Free Tessellations (*Irregular Voronoi / Blue Noise*):** no underlying lattice; the centers are sampled with *Poisson Disk Sampling* and relaxed with Lloyd's algorithm, producing fully organic convex polygonal cells.
 
-3. **Layout Data-Oriented (SoA - Structure of Arrays):** Tutti i campi delle celle e degli archi sono memorizzati in vettori contigui (`Vec<T>`) indicizzati da `CellId(u32)` e `EdgeId(u32)` per massimizzare la località della cache CPU, abilitare il parallelismo deterministico e ridurre l'impronta di memoria.
+3. **Data-Oriented Layout (SoA - Structure of Arrays):** All cell and edge fields are stored in contiguous vectors (`Vec<T>`) indexed by `CellId(u32)` and `EdgeId(u32)` to maximize CPU cache locality, enable deterministic parallelism and reduce the memory footprint.
 
-4. **Trasporto Vettoriale su Varietà (Tangent Frames):** Per simulare venti, correnti oceaniche e deriva delle placche in modo uniforme su sfere, piani, tori e anelli, ogni cella espone una base ortonormale tangente locale $(\vec{e}_{\text{east}}, \vec{e}_{\text{north}})$.
+4. **Vector Transport on Manifolds (Tangent Frames):** To simulate winds, ocean currents and plate drift uniformly on spheres, planes, tori and rings, every cell exposes a local orthonormal tangent basis $(\vec{e}_{\text{east}}, \vec{e}_{\text{north}})$.
 
-5. **Determinismo Bit-a-Bit:** A parità di `seed` e configurazione YAML, la libreria deve produrre esattamente lo stesso risultato su qualsiasi piattaforma (Windows, Linux, macOS, WASM).
+5. **Bit-for-Bit Determinism:** Given the same `seed` and YAML configuration, the library must produce exactly the same result on every platform (Windows, Linux, macOS, WASM).
 
-## 2. Contratti Dati e API Rust
+## 2. Data Contracts and Rust API
 
-Il crate deve esporre un'API ergonomica basata sul pattern Builder, separando la costruzione della topologia dalla simulazione fisica.
+The crate must expose an ergonomic API based on the Builder pattern, separating the construction of the topology from the physical simulation.
 
 ```rust
 use glam::{Vec2, Vec3};
 use serde::{Deserialize, Serialize};
 
-/// Identificatore denso di una cella (nodo del grafo duale).
+/// Dense identifier of a cell (node of the dual graph).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub struct CellId(pub u32);
 
-/// Identificatore denso di un semi-arco orientato (i -> j).
+/// Dense identifier of an oriented half-edge (i -> j).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub struct EdgeId(pub u32);
 
-/// Preset topologici geometricamente validi (regolari, jittered e Voronoi liberi).
+/// Geometrically valid topological presets (regular, jittered and free Voronoi).
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub enum Tessellation {
-    // --- Griglie Regolari / Jittered ---
-    /// Poliedro di Goldberg su sfera: esagoni + 12 pentagoni.
-    /// `jitter` in [0.0, 0.45] perturba i vertici primari prima dell'estrazione duale.
+    // --- Regular / Jittered Grids ---
+    /// Goldberg polyhedron on a sphere: hexagons + 12 pentagons.
+    /// `jitter` in [0.0, 0.45] perturbs the primal vertices before the dual extraction.
     GoldbergSphere { max_cells: usize, jitter: f32 },
-    /// Cubo sferico proiettato/rilassato: celle quadrangolari + 8 vertici a valenza 3.
+    /// Projected/relaxed spherical cube: quadrilateral cells + 8 vertices of valence 3.
     QuadSphere { max_cells: usize },
-    /// Griglia planare esagonale finita con bordi aperti e jitter opzionale in [0.0, 0.45].
+    /// Finite planar hexagonal grid with open borders and optional jitter in [0.0, 0.45].
     PlanarHex { max_cells: usize, aspect_ratio: f32, jitter: f32 },
-    /// Griglia planare quadrata finita 4-connessa con bordi aperti.
+    /// Finite 4-connected planar square grid with open borders.
     PlanarSquare { max_cells: usize, aspect_ratio: f32 },
-    /// Griglia esagonale periodica su entrambi gli assi (topologia toroidale).
+    /// Hexagonal grid periodic on both axes (toroidal topology).
     TorusHex { max_cells: usize, jitter: f32 },
-    /// Topologia cilindrica (Ringworld): periodica sull'asse longitudinale, chiusa sui bordi.
+    /// Cylindrical topology (Ringworld): periodic on the longitudinal axis, closed at the borders.
     RingHex { max_cells: usize, width_ratio: f32, jitter: f32 },
 
-    // --- Tassellazioni Libere (Blue Noise + Duale di Voronoi) ---
-    /// Sfera tassellata tramite campionamento Blue Noise + rilassamento di Lloyd + Voronoi sferico.
+    // --- Free Tessellations (Blue Noise + Voronoi Dual) ---
+    /// Sphere tessellated with Blue Noise sampling + Lloyd relaxation + spherical Voronoi.
     VoronoiSphere { max_cells: usize },
-    /// Piano finito tassellato tramite Poisson Disk Sampling + Voronoi planare.
+    /// Finite plane tessellated with Poisson Disk Sampling + planar Voronoi.
     VoronoiPlane { max_cells: usize, aspect_ratio: f32 },
-    /// Toro bidimensionale tassellato tramite Poisson Disk Sampling periodico + Voronoi.
+    /// Two-dimensional torus tessellated with periodic Poisson Disk Sampling + Voronoi.
     VoronoiTorus { max_cells: usize },
-    /// Anello cilindrico tassellato tramite Poisson Disk Sampling periodico in longitudine.
+    /// Cylindrical ring tessellated with Poisson Disk Sampling periodic in longitude.
     VoronoiRing { max_cells: usize, width_ratio: f32 },
 }
 
-/// Grafo metrico e geometrico della superficie del mondo (layout SoA + CSR).
+/// Metric and geometric graph of the world surface (SoA + CSR layout).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct WorldGraph {
     pub tessellation: Tessellation,
     pub cell_count: u32,
 
-    // --- Adiacenza in formato Compressed Sparse Row (CSR) ---
-    /// Offset in `edge_to` per ogni cella (lunghezza: cell_count + 1).
+    // --- Adjacency in Compressed Sparse Row (CSR) format ---
+    /// Offset in `edge_to` for every cell (length: cell_count + 1).
     pub cell_edge_offsets: Vec<u32>,
-    /// Cella destinazione j per ogni semi-arco e = (i -> j).
+    /// Destination cell j of every half-edge e = (i -> j).
     pub edge_to: Vec<CellId>,
-    /// Semi-arco gemello opposto (j -> i) per ogni semi-arco (i -> j).
+    /// Opposite twin half-edge (j -> i) of every half-edge (i -> j).
     pub edge_twin: Vec<EdgeId>,
 
-    // --- Proprietà Metriche degli Archi ---
-    /// Distanza geodetica/metrica tra i centroidi/generatori di i e j (d_ij > 0).
+    // --- Edge Metric Properties ---
+    /// Geodesic/metric distance between the centroids/generators of i and j (d_ij > 0).
     pub edge_distance: Vec<f32>,
-    /// Lunghezza del lato poligonale condiviso tra i e j (l_ij > 0).
+    /// Length of the polygon side shared by i and j (l_ij > 0).
     pub edge_shared_length: Vec<f32>,
 
-    // --- Proprietà Geometriche e Differenziali delle Celle ---
-    /// Posizione del centroide nello spazio di embedding (normalizzato in [-1, 1]^3).
+    // --- Cell Geometric and Differential Properties ---
+    /// Position of the centroid in the embedding space (normalized in [-1, 1]^3).
     pub cell_position: Vec<Vec3>,
-    /// Normale superficiale uscente unitaria.
+    /// Outward unit surface normal.
     pub cell_normal: Vec<Vec3>,
-    /// Versore tangente locale verso Est (ortogonale a cell_normal).
+    /// Local tangent unit vector pointing East (orthogonal to cell_normal).
     pub cell_tangent_east: Vec<Vec3>,
-    /// Versore tangente locale verso Nord (ortogonale a cell_normal e cell_tangent_east).
+    /// Local tangent unit vector pointing North (orthogonal to cell_normal and cell_tangent_east).
     pub cell_tangent_north: Vec<Vec3>,
-    /// Area superficiale della cella (A_i > 0).
+    /// Surface area of the cell (A_i > 0).
     pub cell_area: Vec<f32>,
-    /// Latitudine fisica normalizzata in [-1.0 (Polo Sud), +1.0 (Polo Nord)].
+    /// Physical latitude normalized in [-1.0 (South Pole), +1.0 (North Pole)].
     pub cell_latitude: Vec<f32>,
-    /// True se la cella giace sul bordo esterno di una topologia non chiusa.
+    /// True if the cell lies on the outer border of a non-closed topology.
     pub cell_is_boundary: Vec<bool>,
 
-    // --- Geometria Duale per Rendering (Poligoni delle Celle) ---
-    /// Vertici 3D dei poligoni duali (angoli delle celle).
+    // --- Dual Geometry for Rendering (Cell Polygons) ---
+    /// 3D vertices of the dual polygons (cell corners).
     pub dual_vertices: Vec<Vec3>,
-    /// Offset in `cell_polygon_vertices` per ogni cella (lunghezza: cell_count + 1).
+    /// Offset in `cell_polygon_vertices` for every cell (length: cell_count + 1).
     pub cell_polygon_offsets: Vec<u32>,
-    /// Indici in `dual_vertices` ordinati in senso antiorario rispetto a `cell_normal`.
+    /// Indices into `dual_vertices`, ordered counterclockwise with respect to `cell_normal`.
     pub cell_polygon_vertices: Vec<u32>,
 }
 
-/// Output completo della generazione planetaria.
+/// Complete output of the planet generation.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct GeneratedWorld {
     pub seed: u64,
@@ -125,7 +125,7 @@ pub struct GeneratedWorld {
 }
 ```
 
-### Firma del Builder
+### Builder Signature
 
 ```rust
 pub struct PlanetBuilder {
@@ -138,181 +138,181 @@ pub struct PlanetBuilder {
 impl PlanetBuilder {
     pub fn new(tessellation: Tessellation, seed: u64) -> Self;
     pub fn with_config(mut self, config: WorldgenConfig) -> Self;
-    /// Sovrascrive il numero di iterazioni di rilassamento di Lloyd
-    /// (default: 0 per griglie regolari, 1 per jittered, 3 per Voronoi liberi).
+    /// Overrides the number of Lloyd relaxation iterations
+    /// (default: 0 for regular grids, 1 for jittered, 3 for free Voronoi).
     pub fn with_lloyd_relaxation(mut self, iterations: u32) -> Self;
     pub fn build(self) -> Result<GeneratedWorld, WorldgenError>;
 }
 ```
 
-## 3. Specifica Matematica delle Topologie
+## 3. Mathematical Specification of the Topologies
 
-Ogni variante di `Tessellation` deve implementare un costruttore deterministico che popola `WorldGraph` rispettando le seguenti definizioni matematiche:
+Every `Tessellation` variant must implement a deterministic constructor that fills `WorldGraph` according to the following mathematical definitions:
 
-| Preset | Numero Celle ($N$) | Embedding & Posizione | Distanza $d_{ij}$ e Bordi | Latitudine $\phi_i \in [-1, 1]$ | Base Tangente $(\vec{e}_{\text{east}}, \vec{e}_{\text{north}})$ |
+| Preset | Cell Count ($N$) | Embedding & Position | Distance $d_{ij}$ and Borders | Latitude $\phi_i \in [-1, 1]$ | Tangent Basis $(\vec{e}_{\text{east}}, \vec{e}_{\text{north}})$ |
 | :--- | :--- | :--- | :--- | :--- | :--- |
-| **`GoldbergSphere`** | $N = 10 \cdot f^2 + 2$ con $f \ge 1$ massimo tale che $N \le \text{max\_cells}$ | Sfera unitaria $S^2 \subset [-1, 1]^3$ (duale di icosaedro suddiviso a frequenza $f$, con eventuale jitter) | Lunghezza d'arco geodetica $\arccos(\vec{p}_i \cdot \vec{p}_j)$; nessun bordo | $\phi_i = \frac{2}{\pi} \arcsin(p_{i,y})$ | $\vec{e}_{\text{east}} = \text{norm}(\vec{y} \times \vec{n}_i)$, $\vec{e}_{\text{north}} = \vec{n}_i \times \vec{e}_{\text{east}}$ (con fallback ai poli) |
-| **`QuadSphere`** | $N = 6 \cdot s^2$ con $s \ge 1$ massimo tale che $N \le \text{max\_cells}$ | Sfera unitaria $S^2 \subset [-1, 1]^3$ (cubo $s \times s$ per faccia proiettato con mappatura equi-angolare) | Lunghezza d'arco geodetica $\arccos(\vec{p}_i \cdot \vec{p}_j)$; nessun bordo | $\phi_i = \frac{2}{\pi} \arcsin(p_{i,y})$ | Identica a `GoldbergSphere` |
-| **`PlanarHex`** | Griglia $W \times H \le \text{max\_cells}$ con $W/H \approx \text{aspect\_ratio}$ | Piano $z = 0$, $(x, y) \in [-1, 1]^2$ (coordinate assiali sfalsate + jitter opzionale) | Distanza euclidea $\Vert\vec{p}_i - \vec{p}_j\Vert_2$; celle perimetrali con `cell_is_boundary = true` | $\phi_i = p_{i,y}$ (oppure $\Vert p_{i,y}\Vert$ se configurato come emisfero) | $\vec{e}_{\text{east}} = (1, 0, 0)$, $\vec{e}_{\text{north}} = (0, 1, 0)$, $\vec{n}_i = (0, 0, 1)$ |
-| **`PlanarSquare`** | Griglia $W \times H \le \text{max\_cells}$ con $W/H \approx \text{aspect\_ratio}$ | Piano $z = 0$, $(x, y) \in [-1, 1]^2$ (4-connessa) | Distanza euclidea $\Vert\vec{p}_i - \vec{p}_j\Vert_2$; celle perimetrali con `cell_is_boundary = true` | $\phi_i = p_{i,y}$ | $\vec{e}_{\text{east}} = (1, 0, 0)$, $\vec{e}_{\text{north}} = (0, 1, 0)$, $\vec{n}_i = (0, 0, 1)$ |
-| **`TorusHex`** | Griglia esagonale periodica $W \times H \le \text{max\_cells}$ ($W, H$ pari) | Coordinate parametriche $(u, v) \in [-1, 1]^2$ con wrapping su entrambi gli assi + jitter opzionale | Distanza euclidea sul dominio con minimo immagini ($\Delta u_{\text{wrap}}, \Delta v_{\text{wrap}}$); nessun bordo | $\phi_i = \cos(\pi \cdot v_i)$ (ciclica continua senza cuciture) | $\vec{e}_{\text{east}} = (1, 0, 0)$, $\vec{e}_{\text{north}} = (0, 1, 0)$, $\vec{n}_i = (0, 0, 1)$ |
-| **`RingHex`** | Cilindro esagonale $W \times H \le \text{max\_cells}$ con $H/W \approx \text{width\_ratio}$ | Cilindro di raggio $1$ in $[-1, 1]^3$: $(\cos\theta, y, \sin\theta)$ + jitter opzionale | Distanza cilindrica $(\Delta\theta, \Delta y)$; periodico in $\theta$, `cell_is_boundary = true` sui bordi $\pm y_{\max}$ | $\phi_i = y_i / y_{\max}$ | $\vec{e}_{\text{east}} = (-\sin\theta, 0, \cos\theta)$, $\vec{e}_{\text{north}} = (0, 1, 0)$ |
-| **`VoronoiSphere`** | $N \approx \text{max\_cells}$ punti campionati via Blue Noise sferico | Sfera unitaria $S^2 \subset [-1, 1]^3$ (duale di Delaunay sferica con valenza variabile $k \in [4, 9]$) | Lunghezza d'arco geodetica $\arccos(\vec{p}_i \cdot \vec{p}_j)$; nessun bordo | $\phi_i = \frac{2}{\pi} \arcsin(p_{i,y})$ | Identica a `GoldbergSphere` |
-| **`VoronoiPlane`** | $N \approx \text{max\_cells}$ punti via Poisson Disk 2D in $[-1, 1]^2$ | Piano $z = 0$, $(x, y) \in [-1, 1]^2$ (poligoni Voronoi clippati al rettangolo) | Distanza euclidea $\Vert\vec{p}_i - \vec{p}_j\Vert_2$; celle clippate sul perimetro con `cell_is_boundary = true` | $\phi_i = p_{i,y}$ | $\vec{e}_{\text{east}} = (1, 0, 0)$, $\vec{e}_{\text{north}} = (0, 1, 0)$, $\vec{n}_i = (0, 0, 1)$ |
-| **`VoronoiTorus`** | $N \approx \text{max\_cells}$ punti via Poisson Disk periodico su $[-1, 1]^2$ | Coordinate parametriche $(u, v) \in [-1, 1]^2$ con wrapping periodico su entrambi gli assi | Distanza euclidea con minimo immagini; nessun bordo | $\phi_i = \cos(\pi \cdot v_i)$ | $\vec{e}_{\text{east}} = (1, 0, 0)$, $\vec{e}_{\text{north}} = (0, 1, 0)$, $\vec{n}_i = (0, 0, 1)$ |
-| **`VoronoiRing`** | $N \approx \text{max\_cells}$ punti via Poisson Disk periodico in $\theta$ | Cilindro di raggio $1$ in $[-1, 1]^3$: $(\cos\theta, y, \sin\theta)$ | Distanza cilindrica $(\Delta\theta, \Delta y)$; periodico in $\theta$, `cell_is_boundary = true` ai bordi $\pm y_{\max}$ | $\phi_i = y_i / y_{\max}$ | $\vec{e}_{\text{east}} = (-\sin\theta, 0, \cos\theta)$, $\vec{e}_{\text{north}} = (0, 1, 0)$ |
+| **`GoldbergSphere`** | $N = 10 \cdot f^2 + 2$ with $f \ge 1$ the largest such that $N \le \text{max\_cells}$ | Unit sphere $S^2 \subset [-1, 1]^3$ (dual of an icosahedron subdivided at frequency $f$, with optional jitter) | Geodesic arc length $\arccos(\vec{p}_i \cdot \vec{p}_j)$; no borders | $\phi_i = \frac{2}{\pi} \arcsin(p_{i,y})$ | $\vec{e}_{\text{east}} = \text{norm}(\vec{y} \times \vec{n}_i)$, $\vec{e}_{\text{north}} = \vec{n}_i \times \vec{e}_{\text{east}}$ (with a fallback at the poles) |
+| **`QuadSphere`** | $N = 6 \cdot s^2$ with $s \ge 1$ the largest such that $N \le \text{max\_cells}$ | Unit sphere $S^2 \subset [-1, 1]^3$ (cube with $s \times s$ cells per face, projected with an equi-angular mapping) | Geodesic arc length $\arccos(\vec{p}_i \cdot \vec{p}_j)$; no borders | $\phi_i = \frac{2}{\pi} \arcsin(p_{i,y})$ | Same as `GoldbergSphere` |
+| **`PlanarHex`** | Grid $W \times H \le \text{max\_cells}$ with $W/H \approx \text{aspect\_ratio}$ | Plane $z = 0$, $(x, y) \in [-1, 1]^2$ (offset axial coordinates + optional jitter) | Euclidean distance $\Vert\vec{p}_i - \vec{p}_j\Vert_2$; perimeter cells with `cell_is_boundary = true` | $\phi_i = p_{i,y}$ (or $\Vert p_{i,y}\Vert$ if configured as a hemisphere) | $\vec{e}_{\text{east}} = (1, 0, 0)$, $\vec{e}_{\text{north}} = (0, 1, 0)$, $\vec{n}_i = (0, 0, 1)$ |
+| **`PlanarSquare`** | Grid $W \times H \le \text{max\_cells}$ with $W/H \approx \text{aspect\_ratio}$ | Plane $z = 0$, $(x, y) \in [-1, 1]^2$ (4-connected) | Euclidean distance $\Vert\vec{p}_i - \vec{p}_j\Vert_2$; perimeter cells with `cell_is_boundary = true` | $\phi_i = p_{i,y}$ | $\vec{e}_{\text{east}} = (1, 0, 0)$, $\vec{e}_{\text{north}} = (0, 1, 0)$, $\vec{n}_i = (0, 0, 1)$ |
+| **`TorusHex`** | Periodic hexagonal grid $W \times H \le \text{max\_cells}$ ($W, H$ even) | Parametric coordinates $(u, v) \in [-1, 1]^2$ wrapping on both axes + optional jitter | Euclidean distance on the domain with minimum image ($\Delta u_{\text{wrap}}, \Delta v_{\text{wrap}}$); no borders | $\phi_i = \cos(\pi \cdot v_i)$ (cyclic, continuous, seamless) | $\vec{e}_{\text{east}} = (1, 0, 0)$, $\vec{e}_{\text{north}} = (0, 1, 0)$, $\vec{n}_i = (0, 0, 1)$ |
+| **`RingHex`** | Hexagonal cylinder $W \times H \le \text{max\_cells}$ with $H/W \approx \text{width\_ratio}$ | Cylinder of radius $1$ in $[-1, 1]^3$: $(\cos\theta, y, \sin\theta)$ + optional jitter | Cylindrical distance $(\Delta\theta, \Delta y)$; periodic in $\theta$, `cell_is_boundary = true` at the borders $\pm y_{\max}$ | $\phi_i = y_i / y_{\max}$ | $\vec{e}_{\text{east}} = (-\sin\theta, 0, \cos\theta)$, $\vec{e}_{\text{north}} = (0, 1, 0)$ |
+| **`VoronoiSphere`** | $N \approx \text{max\_cells}$ points sampled with spherical Blue Noise | Unit sphere $S^2 \subset [-1, 1]^3$ (dual of a spherical Delaunay triangulation with variable valence $k \in [4, 9]$) | Geodesic arc length $\arccos(\vec{p}_i \cdot \vec{p}_j)$; no borders | $\phi_i = \frac{2}{\pi} \arcsin(p_{i,y})$ | Same as `GoldbergSphere` |
+| **`VoronoiPlane`** | $N \approx \text{max\_cells}$ points via 2D Poisson Disk in $[-1, 1]^2$ | Plane $z = 0$, $(x, y) \in [-1, 1]^2$ (Voronoi polygons clipped to the rectangle) | Euclidean distance $\Vert\vec{p}_i - \vec{p}_j\Vert_2$; cells clipped on the perimeter with `cell_is_boundary = true` | $\phi_i = p_{i,y}$ | $\vec{e}_{\text{east}} = (1, 0, 0)$, $\vec{e}_{\text{north}} = (0, 1, 0)$, $\vec{n}_i = (0, 0, 1)$ |
+| **`VoronoiTorus`** | $N \approx \text{max\_cells}$ points via periodic Poisson Disk on $[-1, 1]^2$ | Parametric coordinates $(u, v) \in [-1, 1]^2$ wrapping periodically on both axes | Euclidean distance with minimum image; no borders | $\phi_i = \cos(\pi \cdot v_i)$ | $\vec{e}_{\text{east}} = (1, 0, 0)$, $\vec{e}_{\text{north}} = (0, 1, 0)$, $\vec{n}_i = (0, 0, 1)$ |
+| **`VoronoiRing`** | $N \approx \text{max\_cells}$ points via Poisson Disk periodic in $\theta$ | Cylinder of radius $1$ in $[-1, 1]^3$: $(\cos\theta, y, \sin\theta)$ | Cylindrical distance $(\Delta\theta, \Delta y)$; periodic in $\theta$, `cell_is_boundary = true` at the borders $\pm y_{\max}$ | $\phi_i = y_i / y_{\max}$ | $\vec{e}_{\text{east}} = (-\sin\theta, 0, \cos\theta)$, $\vec{e}_{\text{north}} = (0, 1, 0)$ |
 
-### 3.1 Costruzione Duale di Voronoi, Jitter e Circocentri
+### 3.1 Voronoi Dual Construction, Jitter and Circumcenters
 
-Per supportare sia i preset `jitter > 0` sia le topologie `Voronoi*` senza introdurre distorsioni nei calcoli fisici, lo Stadio 1 deve rispettare tre vincoli geometrici:
+To support both the `jitter > 0` presets and the `Voronoi*` topologies without distorting the physical computations, Stage 1 must respect these geometric constraints:
 
-1. **Perturbazione Limitata (*Jitter*):** Nei preset regolari con `jitter > 0.0`, il parametro viene clampato in $[0.0, 0.45]$. Ogni punto generatore iniziale $\vec{g}_i$ viene spostato deterministicamente (tramite PRNG derivato da `seed` e indice) lungo il piano tangente locale di un vettore casuale di modulo $\le \text{jitter} \cdot \bar{d}$ (e ri-proiettato su $S^2$ o sul cilindro nel caso di sfera e anello). Il limite superiore $0.45$ impedisce l'inversione dei triangoli di Delaunay.
-2. **Campionamento Blue Noise per Topologie Libere (`Voronoi*`):** È **vietato** generare punti tramite *white noise* uniforme puro, poiché produce triangoli estremamente acuti (*sliver triangles*) con lati duali nulli o invertiti. I punti iniziali devono essere generati tramite **Poisson Disk Sampling** (con raggio minimo $r_{\min} \approx 0.75 \sqrt{\frac{A_{\text{tot}}}{N}}$) oppure tramite reticolo di Fibonacci perturbato su sfera, seguiti da almeno **2–4 iterazioni di rilassamento di Lloyd**.
-3. **Circocentri Obbligatori (Ortogonalità di Voronoi):** Nelle tassellazioni con `jitter > 0` o `Voronoi*`, i vertici dei poligoni duali (`dual_vertices`) **devono essere i circocentri** (non i baricentri) dei triangoli di Delaunay (circocentri sferici $\text{norm}((\vec{p}_b - \vec{p}_a) \times (\vec{p}_c - \vec{p}_a))$ su sfera). L'uso dei circocentri garantisce che il segmento che unisce due generatori adiacenti sia perpendicolare al lato poligonale condiviso $l_{ij}$ ($\vec{p}_j - \vec{p}_i \perp \vec{e}_{\text{dual}}$), condizione necessaria per l'accuratezza agli elementi/volumi finiti dell'idrologia e della diffusione climatica.
-4. **Algoritmi di Triangolazione per Varietà:**
-   * **`VoronoiPlane`:** Triangolazione diretta in $\mathbb{R}^2$ tramite il crate `delaunator` e clipping dei poligoni di Voronoi lungo i bordi $[-1, 1]^2$.
-   * **`VoronoiTorus` / `VoronoiRing`:** Replica periodica dei punti generatori in una finestra $3 \times 3$ (per il toro) o $3 \times 1$ lungo l'asse longitudinale (per l'anello), triangolazione tramite `delaunator` ed estrazione dei soli triangoli/archi incidenti ai punti della cella centrale.
-   * **`VoronoiSphere`:** Proiezione stereografica dei punti da $S^2 \setminus \{\text{Polo Nord}\}$ su $\mathbb{R}^2$, triangolazione planare tramite `delaunator`, ri-proiezione inversa su $S^2$ e chiusura dell'inviluppo convesso esterno connettendo tutti i vertici di bordo al punto polare nord.
+1. **Bounded Perturbation (*Jitter*):** In the regular presets with `jitter > 0.0`, the parameter is clamped to $[0.0, 0.45]$. Every initial generator point $\vec{g}_i$ is moved deterministically (with a PRNG derived from `seed` and the index) along the local tangent plane by a random vector of magnitude $\le \text{jitter} \cdot \bar{d}$ (and projected back onto $S^2$ or the cylinder for the sphere and the ring). The upper bound $0.45$ prevents Delaunay triangles from flipping.
+2. **Blue Noise Sampling for Free Topologies (`Voronoi*`):** Generating points with pure uniform *white noise* is **forbidden**, because it produces extremely acute triangles (*sliver triangles*) with null or inverted dual sides. The initial points must be generated with **Poisson Disk Sampling** (with minimum radius $r_{\min} \approx 0.75 \sqrt{\frac{A_{\text{tot}}}{N}}$) or with a perturbed Fibonacci lattice on the sphere, followed by at least **2–4 Lloyd relaxation iterations**.
+3. **Mandatory Circumcenters (Voronoi Orthogonality):** In tessellations with `jitter > 0` or `Voronoi*`, the vertices of the dual polygons (`dual_vertices`) **must be the circumcenters** (not the barycenters) of the Delaunay triangles (spherical circumcenters $\text{norm}((\vec{p}_b - \vec{p}_a) \times (\vec{p}_c - \vec{p}_a))$ on the sphere). Circumcenters guarantee that the segment joining two adjacent generators is perpendicular to the shared polygon side $l_{ij}$ ($\vec{p}_j - \vec{p}_i \perp \vec{e}_{\text{dual}}$), a condition required for the finite element/volume accuracy of hydrology and climate diffusion.
+4. **Triangulation Algorithms per Manifold:**
+   * **`VoronoiPlane`:** Direct triangulation in $\mathbb{R}^2$ with the `delaunator` crate and clipping of the Voronoi polygons along the borders of $[-1, 1]^2$.
+   * **`VoronoiTorus` / `VoronoiRing`:** Periodic replication of the generator points in a $3 \times 3$ window (for the torus) or $3 \times 1$ along the longitudinal axis (for the ring), triangulation with `delaunator` and extraction of only the triangles/edges incident to the points of the central copy.
+   * **`VoronoiSphere`:** Stereographic projection of the points from $S^2 \setminus \{\text{North Pole}\}$ onto $\mathbb{R}^2$, planar triangulation with `delaunator`, inverse projection back onto $S^2$, and closure of the outer convex hull by connecting all the hull vertices to the north pole point.
 
-## 4. Pipeline Completa di Generazione (8 Stadi)
+## 4. Complete Generation Pipeline (8 Stages)
 
-La pipeline riproduce e generalizza l'intera architettura modulare già delineata in `CivGame` (`config/worldgen/*.yaml`):
+The pipeline reproduces and generalizes the whole modular architecture already outlined in `CivGame` (`config/worldgen/*.yaml`):
 
-### Stadio 1: Costruzione del Grafo e Ottimizzazione Spaziale
+### Stage 1: Graph Construction and Spatial Optimization
 
-* **Tassellazione Regolare, Jittered e Voronoi (`graph/icosphere.rs`, `graph/voronoi.rs`, `graph/poles.rs`):** Costruzione della mesh primitiva e duale secondo il preset `Tessellation` scelto, calcolando aree $A_i$, distanze $d_{ij}$ e lunghezze dei lati condivisi $l_{ij}$ tramite circocentri.
-* **Rilassamento di Lloyd (`graph/relax.rs`):** Applicazione di $k$ iterazioni di *Lloyd relaxation* (spostamento di ciascun generatore verso il baricentro ponderato del proprio poligono di Voronoi e ri-proiezione sulla varietà) per uniformare le aree $A_i$ sia intorno ai 12 pentagoni della `GoldbergSphere` sia nelle mesh libere `Voronoi*`.
-* **Ordinamento Cache-Friendly (`graph/ordering.rs`):** Riordinamento dei `CellId` lungo una curva di riempimento dello spazio (es. *Morton Z-order* o BFS locale) prima di congelare il `WorldGraph`, garantendo che celle topologicamente vicine siano contigue in RAM.
+* **Regular, Jittered and Voronoi Tessellation (`graph/icosphere.rs`, `graph/voronoi.rs`, `graph/poles.rs`):** Construction of the primal and dual mesh according to the chosen `Tessellation` preset, computing areas $A_i$, distances $d_{ij}$ and shared side lengths $l_{ij}$ from the circumcenters.
+* **Lloyd Relaxation (`graph/relax.rs`):** $k$ iterations of *Lloyd relaxation* (moving each generator to the weighted centroid of its Voronoi polygon and projecting it back onto the manifold) to even out the areas $A_i$, both around the 12 pentagons of the `GoldbergSphere` and in the free `Voronoi*` meshes.
+* **Cache-Friendly Ordering (`graph/ordering.rs`):** Reordering of the `CellId`s along a space-filling curve (e.g. *Morton Z-order* or local BFS) before freezing the `WorldGraph`, so that topologically close cells are contiguous in RAM.
 
-### Stadio 2: Tettonica delle Placche (`tectonics/`)
+### Stage 2: Plate Tectonics (`tectonics/`)
 
-* **Partizionamento (`partition.rs`):** Selezione deterministica di $P$ semi di placca e crescita tramite *multi-source Dijkstra* su `WorldGraph` perturbando il costo degli archi $d_{ij}$ con noise coerente 3D/4D (campionato senza cuciture anche su toro/anello) per generare margini frastagliati naturali.
-* **Cinematica (`mod.rs`):** Assegnazione a ciascuna placca della crosta (`Continental` vs `Oceanic`) e di un moto:
-  * Su topologie sferiche: asse di Eulero $\vec{\omega}_p$ e velocità angolare; velocità locale $\vec{v}_i = \vec{\omega}_p \times \vec{p}_i$.
-  * Su topologie planari/periodiche: vettore velocità 2D $\vec{v}_p$ proiettato sulla base tangente $(\vec{e}_{\text{east}}, \vec{e}_{\text{north}})$.
-* **Margini e Uplift (`boundaries.rs`, `uplift.rs`):** Per ogni arco di confine tra placche diverse, calcolo della convergenza $c_{ij} = (\vec{v}_i - \vec{v}_j) \cdot \hat{u}_{ij}$ e del taglio tangenziale. Classificazione in margini convergenti (subduzione oceanica-continentale, orogenesi continentale-continentale, archi insulari), divergenti (dorsali medio-oceaniche, rift continentali) e trasformi. Propagazione dello stress verso l'interno delle placche tramite decadimento esponenziale/gaussiano in funzione della distanza geodetica dal margine.
+* **Partitioning (`partition.rs`):** Deterministic selection of $P$ plate seeds and growth with a *multi-source Dijkstra* on `WorldGraph`, perturbing the edge cost $d_{ij}$ with coherent 3D/4D noise (sampled seamlessly on the torus/ring too) to produce natural jagged margins.
+* **Kinematics (`mod.rs`):** Assignment to each plate of a crust type (`Continental` vs `Oceanic`) and of a motion:
+  * On spherical topologies: Euler axis $\vec{\omega}_p$ and angular velocity; local velocity $\vec{v}_i = \vec{\omega}_p \times \vec{p}_i$.
+  * On planar/periodic topologies: 2D velocity vector $\vec{v}_p$ projected onto the tangent basis $(\vec{e}_{\text{east}}, \vec{e}_{\text{north}})$.
+* **Margins and Uplift (`boundaries.rs`, `uplift.rs`):** For every boundary edge between different plates, computation of the convergence $c_{ij} = (\vec{v}_i - \vec{v}_j) \cdot \hat{u}_{ij}$ and of the tangential shear. Classification into convergent margins (oceanic-continental subduction, continental-continental orogeny, island arcs), divergent margins (mid-ocean ridges, continental rifts) and transform margins. Propagation of the stress into the plates with an exponential/Gaussian decay as a function of the geodesic distance from the margin.
 
-### Stadio 3: Campo Altimetrico e Oceani (`elevation/`)
+### Stage 3: Elevation Field and Oceans (`elevation/`)
 
-* **Composizione del Campo (`field.rs`, `ocean.rs`, `detail.rs`):** Combinazione della quota base crostale, dell'uplift tettonico e del noise frattale multi-ottava (fBm / Ridged Multifractal) campionato nello spazio continuo della topologia.
-* **Livello del Mare e Quantizzazione (`ocean.rs`, `quantize.rs`):** Ricerca del livello del mare tramite quantile sull'area cumulativa $\sum A_i$ per rispettare esattamente il parametro `ocean_ratio` configurato in `elevation.yaml`. Supporto opzionale alla quantizzazione in fasce altimetriche discrete (`quantize.rs`) se richiesto dal ruleset di gioco.
+* **Field Composition (`field.rs`, `ocean.rs`, `detail.rs`):** Combination of the base crustal height, the tectonic uplift and multi-octave fractal noise (fBm / Ridged Multifractal) sampled in the continuous space of the topology.
+* **Sea Level and Quantization (`ocean.rs`, `quantize.rs`):** Sea level found as a quantile on the cumulative area $\sum A_i$, to match exactly the `ocean_ratio` parameter configured in `elevation.yaml`. Optional quantization into discrete elevation bands (`quantize.rs`) if the game ruleset requires it.
 
-### Stadio 4: Idrologia (`hydrology/`)
+### Stage 4: Hydrology (`hydrology/`)
 
-* **Risoluzione dei Minimi Locali (`cycles.rs`):** Esecuzione dell'algoritmo **Priority-Flood** sul grafo usando `BinaryHeap` con chiave `(OrderedFloat(elevation), CellId)` per garantire determinismo totale. Identificazione dei bacini endoreici reali (laghi) rispetto alle depressioni spurie.
-* **Drenaggio e Portata (`flow.rs`, `chain.rs`):** Calcolo della direzione di massima pendenza $(h_i - h_j) / d_{ij}$ per ogni cella emersa, ordinamento topologico a monte-valle e accumulo della portata idrica pesato per l'area $A_i$ e le precipitazioni locali. Estrazione delle catene fluviali principali (`chain.rs`) con ordine di Strahler.
-* **Erosione e Carving (`carve.rs`, `smooth.rs`):** Incisione delle valli fluviali proporzionale alla portata e alla pendenza (*stream power law*) e smussamento controllato dei profili longitudinali.
+* **Resolution of Local Minima (`cycles.rs`):** **Priority-Flood** on the graph using a `BinaryHeap` keyed by `(OrderedFloat(elevation), CellId)` for full determinism. Identification of real endorheic basins (lakes) versus spurious depressions.
+* **Drainage and Discharge (`flow.rs`, `chain.rs`):** Computation of the steepest descent direction $(h_i - h_j) / d_{ij}$ for every emerged cell, upstream-to-downstream topological ordering and accumulation of the water discharge weighted by the area $A_i$ and the local precipitation. Extraction of the main river chains (`chain.rs`) with Strahler order.
+* **Erosion and Carving (`carve.rs`, `smooth.rs`):** Carving of river valleys proportional to discharge and slope (*stream power law*) and controlled smoothing of the longitudinal profiles.
 
-### Stadio 5: Clima e Circolazione (`climate/`)
+### Stage 5: Climate and Circulation (`climate/`)
 
-* **Stagionalità e Insolazione (`season.rs`):** Calcolo della radiazione solare media e dell'escursione stagionale in funzione della latitudine intrinseca $\phi_i$ e dell'inclinazione assiale configurata.
-* **Venti e Correnti Oceaniche (`wind.rs`, `current.rs`):** Generazione delle fasce dei venti planetari (alisei, venti occidentali, venti polari) lungo $(\vec{e}_{\text{east}}, \vec{e}_{\text{north}})$ modulati dai gradienti termici terra-mare. Simulazione della circolazione oceanica superficiale (`current.rs`) sulle celle sommerse con deviazione lungo i margini continentali (correnti calde/fredde costiere).
-* **Temperatura e Umidità (`temperature.rs`, `humidity.rs`):** Calcolo della temperatura cella per cella (latitudine, *lapse rate* altimetrico, mitigazione oceanica e correnti). Avvezione dell'umidità lungo gli archi orientati pesata per il flusso attraverso il lato condiviso $l_{ij}$, evaporazione sugli oceani/laghi e precipitazione orografica sui versanti sopravento.
+* **Seasonality and Insolation (`season.rs`):** Computation of the mean solar radiation and of the seasonal range as a function of the intrinsic latitude $\phi_i$ and of the configured axial tilt.
+* **Winds and Ocean Currents (`wind.rs`, `current.rs`):** Generation of the planetary wind belts (trade winds, westerlies, polar easterlies) along $(\vec{e}_{\text{east}}, \vec{e}_{\text{north}})$, modulated by the land-sea thermal gradients. Simulation of the surface ocean circulation (`current.rs`) on submerged cells, deflected along the continental margins (warm/cold coastal currents).
+* **Temperature and Humidity (`temperature.rs`, `humidity.rs`):** Per-cell temperature (latitude, altitude lapse rate, oceanic moderation and currents). Advection of humidity along the oriented edges weighted by the flux through the shared side $l_{ij}$, evaporation over oceans/lakes and orographic precipitation on the windward slopes.
 
-### Stadio 6: Biomi e Regioni Geografiche (`biome.rs`, `region.rs`)
+### Stage 6: Biomes and Geographic Regions (`biome.rs`, `region.rs`)
 
-* **Classificazione Biomi (`biome.rs`):** Mappatura deterministica basata su temperatura, precipitazioni, altitudine, salinità/profondità marina e presenza di fiumi/laghi secondo le regole in `config/worldgen/biomes.yaml`.
-* **Segmentazione in Regioni (`region.rs`):** Raggruppamento tramite flood-fill su grafo di masse continentali, oceani, catene montuose, bacini idrografici e macro-aree di bioma, assegnando a ciascuna regione un `RegionId`, l'area totale e i metadati topologici.
+* **Biome Classification (`biome.rs`):** Deterministic mapping based on temperature, precipitation, altitude, sea salinity/depth and the presence of rivers/lakes, following the rules in `config/worldgen/biomes.yaml`.
+* **Region Segmentation (`region.rs`):** Grouping with a graph flood-fill of land masses, oceans, mountain ranges, drainage basins and biome macro-areas, assigning each region a `RegionId`, its total area and topological metadata.
 
-### Stadio 7: Posizionamento di Risorse, Fauna e Siti (`placement.rs`, `resource.rs`, `site.rs`)
+### Stage 7: Placement of Resources, Fauna and Sites (`placement.rs`, `resource.rs`, `site.rs`)
 
-* **Distribuzione Risorse e Fauna (`resource.rs`, `placement.rs`):** Campionamento spaziale vincolato (es. *Poisson-disk* su distanza geodetica del grafo) per depositare materiali strategici, risorse naturali e specie animali secondo i pesi e i prerequisiti di bioma/elevazione/tettonica definiti in `config/worldgen/resources/*.yaml`.
-* **Rovine e Siti (`site.rs`):** Identificazione di punti di interesse (rovine antiche, meraviglie naturali, punti di spawn bilanciati per le civiltà) ottimizzando funzioni di utilità (accesso all'acqua dolce, varietà di biomi nel raggio di $R$ unità metriche, distanza minima tra giocatori).
+* **Resource and Fauna Distribution (`resource.rs`, `placement.rs`):** Constrained spatial sampling (e.g. *Poisson-disk* on the graph's geodesic distance) to place strategic materials, natural resources and animal species according to the weights and biome/elevation/tectonics prerequisites defined in `config/worldgen/resources/*.yaml`.
+* **Ruins and Sites (`site.rs`):** Identification of points of interest (ancient ruins, natural wonders, balanced civilization spawn points) by optimizing utility functions (access to fresh water, biome variety within a radius of $R$ metric units, minimum distance between players).
 
-## 5. Fonti Algoritmiche e Vincoli di Licenza
+## 5. Algorithmic Sources and License Constraints
 
-Nella scrittura dei moduli Rust, rispettare rigorosamente la seguente separazione legale:
+When writing the Rust modules, strictly respect the following legal separation:
 
-* **`Mindwerks/worldengine` (Licenza MIT):** Utilizzabile come riferimento diretto per il porting in Rust (conservando l'intestazione di copyright MIT nei file derivati) per:
-  * *Priority-Flood* e *flow accumulation* (`hydrology/`).
-  * Modello di diffusione dell'umidità e ombra pluviometrica (`climate/humidity.rs`).
-  * Matrici di classificazione dei biomi (`biome.rs`).
-* **`Mindwerks/plate-tectonics` (Licenza LGPL-3.0):** **Divieto assoluto di copia o traduzione diretta del codice sorgente C++**, poiché il linking statico in Rust propagherebbe la licenza LGPL-3.0 all'intero eseguibile. L'intero modulo `tectonics/` deve essere implementato *clean-room* a partire dalla letteratura pubblica (tesi di Jesper Viitanen, *Plate Tectonics Simulation*) progettando direttamente gli operatori sul `WorldGraph`.
-* **Triangolazione (`delaunator` - Licenza ISC):** Utilizzabile liberamente per la costruzione delle mesh `Voronoi*` su piano, toro, anello e sfera proiettata.
+* **`Mindwerks/worldengine` (MIT License):** Usable as a direct reference for porting to Rust (keeping the MIT copyright header in the derived files) for:
+  * *Priority-Flood* and *flow accumulation* (`hydrology/`).
+  * Humidity diffusion and rain shadow model (`climate/humidity.rs`).
+  * Biome classification matrices (`biome.rs`).
+* **`Mindwerks/plate-tectonics` (LGPL-3.0 License):** **Copying or directly translating the C++ source code is strictly forbidden**, because static linking in Rust would propagate the LGPL-3.0 license to the whole executable. The whole `tectonics/` module must be implemented *clean-room* from the public literature (Jesper Viitanen's thesis, *Plate Tectonics Simulation*), designing the operators directly on `WorldGraph`.
+* **Triangulation (`delaunator` - ISC License):** Freely usable to build the `Voronoi*` meshes on the plane, torus, ring and projected sphere.
 
-## 6. Sfide Tecniche, Invarianti e Standard di Codice
+## 6. Technical Challenges, Invariants and Code Standards
 
-### Problemi Critici da Prevenire
+### Critical Problems to Prevent
 
-1. **Singolarità Topologiche e Valenza Variabile:**
-   * Nella `GoldbergSphere` esistono 12 pentagoni (5 vicini) accanto agli esagoni (6 vicini); nella `QuadSphere` esistono 8 vertici a valenza 3; nei mondi finiti (`Planar*`, `RingHex`, `VoronoiPlane`, `VoronoiRing`) i nodi perimetrali hanno vicini mancanti; nelle tassellazioni `Voronoi*` ogni cella può avere valenza arbitraria ($k \in [4, 9]$) e aree eterogenee.
-   * *Regola:* Nessun algoritmo deve assumere un grado fisso o aree uguali. Tutti gli operatori di diffusione, avvezione ed erosione devono essere formulati come bilancio a Volumi Finiti pesato per $l_{ij} / A_i$.
+1. **Topological Singularities and Variable Valence:**
+   * The `GoldbergSphere` has 12 pentagons (5 neighbors) next to the hexagons (6 neighbors); the `QuadSphere` has 8 vertices of valence 3; in finite worlds (`Planar*`, `RingHex`, `VoronoiPlane`, `VoronoiRing`) the perimeter nodes miss neighbors; in `Voronoi*` tessellations every cell can have any valence ($k \in [4, 9]$) and areas differ.
+   * *Rule:* No algorithm may assume a fixed degree or equal areas. All diffusion, advection and erosion operators must be formulated as Finite Volume balances weighted by $l_{ij} / A_i$.
 
-2. **Degenerazione dei Circocentri in Mesh Perturbate/Voronoi:**
-   * Se due vertici di Delaunay sono quasi allineati, il circocentro può cadere molto lontano dal triangolo, generando lati duali invertiti o di lunghezza nulla ($l_{ij} \le 0$).
-   * *Regola:* Imporre sempre il clamp $\text{jitter} \in [0.0, 0.45]$ sulle griglie perturbate, usare esclusivamente *Poisson Disk Sampling* + rilassamento di Lloyd sulle topologie `Voronoi*`, e verificare negli invarianti che ogni semi-arco abbia `edge_shared_length > 1e-6` e che i poligoni duali siano strettamente convessi e privi di auto-intersezioni.
+2. **Degenerate Circumcenters in Perturbed/Voronoi Meshes:**
+   * If two Delaunay vertices are nearly collinear, the circumcenter can fall far from the triangle, producing inverted or zero-length dual sides ($l_{ij} \le 0$).
+   * *Rule:* Always clamp $\text{jitter} \in [0.0, 0.45]$ on perturbed grids, use only *Poisson Disk Sampling* + Lloyd relaxation on `Voronoi*` topologies, and check in the invariants that every half-edge has `edge_shared_length > 1e-6` and that the dual polygons are strictly convex and free of self-intersections.
 
-3. **Cuciture Periodiche (`TorusHex`, `RingHex`, `VoronoiTorus`, `VoronoiRing`):**
-   * Non calcolare mai distanze o gradienti sottraendo direttamente `cell_position[j] - cell_position[i]`. Usare sempre `edge_distance[e]` e i versori tangenti pre-calcolati in fase di costruzione del grafo.
-   * Per il noise procedurale su `TorusHex` e `VoronoiTorus`, campionare in $\mathbb{R}^4$ mappando $(u, v) \mapsto (\cos(\pi u), \sin(\pi u), \cos(\pi v), \sin(\pi v))$ per garantire continuità $C^\infty$ senza cuciture.
+3. **Periodic Seams (`TorusHex`, `RingHex`, `VoronoiTorus`, `VoronoiRing`):**
+   * Never compute distances or gradients by subtracting `cell_position[j] - cell_position[i]` directly. Always use `edge_distance[e]` and the tangent vectors precomputed while building the graph.
+   * For procedural noise on `TorusHex` and `VoronoiTorus`, sample in $\mathbb{R}^4$ with the mapping $(u, v) \mapsto (\cos(\pi u), \sin(\pi u), \cos(\pi v), \sin(\pi v))$ to guarantee seamless $C^\infty$ continuity.
 
-4. **Determinismo con Parallelismo (`rayon`):**
-   * Se si usa `rayon` per accelerare il calcolo per-cella (es. noise, temperatura, lookup biomi), usare esclusivamente `par_iter().enumerate()` scrivendo su slice pre-allocate o raccogliendo in un `Vec` ordinato per `CellId`. Vietato l'uso di `HashMap`/`HashSet` (usare `BTreeMap`/`BTreeSet` o `Vec` indicizzati) e vietato mutare un RNG condiviso tra thread (derivare un sub-seed deterministico per cella o chunk tramite hash del `seed` globale e `CellId`).
+4. **Determinism with Parallelism (`rayon`):**
+   * If `rayon` is used to speed up per-cell computations (e.g. noise, temperature, biome lookup), use only `par_iter().enumerate()` writing into preallocated slices or collecting into a `Vec` ordered by `CellId`. `HashMap`/`HashSet` are forbidden (use `BTreeMap`/`BTreeSet` or indexed `Vec`s), and so is mutating an RNG shared between threads (derive a deterministic sub-seed per cell or chunk by hashing the global `seed` and the `CellId`).
 
-5. **Calibrazione Indipendente dalla Risoluzione (`max_cells`):**
-   * Tutti i raggi di influenza (larghezza delle catene montuose, raggio di mitigazione costiera, distanza minima tra siti/risorse) devono essere espressi in frazioni del raggio planetario o multipli della distanza media tra celle $\bar{d} = \frac{1}{|E|}\sum d_{ij}$, mai come numero fisso di passaggi BFS.
+5. **Resolution-Independent Calibration (`max_cells`):**
+   * All influence radii (width of mountain ranges, coastal moderation radius, minimum distance between sites/resources) must be expressed as fractions of the planetary radius or multiples of the mean cell distance $\bar{d} = \frac{1}{|E|}\sum d_{ij}$, never as a fixed number of BFS steps.
 
-6. **Convenzioni del Repository `CivGame`:**
-   * Rispettare le regole di `native/clippy.toml` e `native/rustfmt.toml`.
-   * Documentare tutti gli item pubblici (`///` e `//!`) per superare lo script di CI `scripts/check-doc-comments.sh`.
+6. **Code Conventions:**
+   * Respect the project's `clippy.toml` and `rustfmt.toml` rules.
+   * Document all public items (`///` and `//!`).
 
-## 7. Architettura del Workspace e Integrazione con `CivGame`
+## 7. Architecture and Integration with `CivGame`
 
-Per consentire sia lo sviluppo integrato in `CivGame` sia l'estrazione immediata come libreria standalone riutilizzabile in altri progetti:
+`world-builder` is a standalone library, reusable in other projects; `CivGame` becomes one of its consumers:
 
-1. **Zero Dipendenze da Engine in `civ_worldgen`:** Il crate non deve dipendere né da `godot` né da `civ_sim` o `civ_net`.
-2. **Disaccoppiamento delle Configurazioni:** Spostare o condividere le struct di configurazione YAML (`WorldgenConfig` e sotto-configurazioni) dentro `civ_worldgen` (oppure in un micro-crate `civ_worldgen_config`), facendo sì che `civ_core` importi i tipi del mondo generato da `civ_worldgen` invece del contrario.
-3. **Layer di Binding (`civ_gdext`) e Validazione (`civ_headless`):**
-   * `civ_gdext` espone `PlanetBuilder` e `WorldGraph` (incluse le mesh `dual_vertices` / `cell_polygon_vertices` già ordinate in senso antiorario) ai nodi Godot (`planet_view.gd`, `cell_info_panel.gd`).
-   * `civ_headless` mantiene i test di regressione (`golden_determinism.rs`, `worldgen_performance.rs`) eseguibili su tutte le topologie.
+1. **No Engine Dependencies in `world-builder`:** The crate depends neither on `godot` nor on `civ_sim` or `civ_net`.
+2. **Decoupled Configuration:** The YAML configuration structs (`WorldgenConfig` and its sub-configurations) live in `world-builder`, so that `civ_core` imports the generated world types from `world-builder` and not the other way around.
+3. **Binding (`civ_gdext`) and Validation (`civ_headless`) Layers in `CivGame`:**
+   * `civ_gdext` exposes `PlanetBuilder` and `WorldGraph` (including the `dual_vertices` / `cell_polygon_vertices` meshes, already ordered counterclockwise) to the Godot nodes (`planet_view.gd`, `cell_info_panel.gd`).
+   * `civ_headless` keeps the regression tests (`golden_determinism.rs`, `worldgen_performance.rs`) runnable on all topologies.
 
-## 8. Piano Operativo a Checklist
+## 8. Operational Checklist
 
-### Fase 0: Isolamento Crate e Configurazione Data-Driven
+### Phase 0: Crate Extraction and Data-Driven Configuration
 
-* [ ] Verificare le dipendenze in `native/crates/civ_worldgen/Cargo.toml` rimuovendo ogni accoppiamento con Godot o logiche di gameplay (aggiungere `delaunator` per le topologie Voronoi).
-* [ ] Consolidare `WorldgenConfig` e i parser YAML (`serde` / `serde_yaml`) affinché carichino senza errori tutti i file in `config/worldgen/`.
-* [ ] Aggiungere `doc-comments` completi su moduli e struct pubbliche (`scripts/check-doc-comments.sh`).
+* [ ] Extract `native/crates/civ_worldgen` from `CivGame` into `world-builder`, removing every coupling with Godot or gameplay logic (add `delaunator` for the Voronoi topologies).
+* [ ] Consolidate `WorldgenConfig` and the YAML parsers (`serde` / `serde_yaml`) so that they load all the files in `config/worldgen/` without errors.
+* [ ] Add complete doc comments to the public modules and structs.
 
-### Fase 1: Grafo Metrico (`WorldGraph`) e Topologie (Regolari, Jittered, Voronoi)
+### Phase 1: Metric Graph (`WorldGraph`) and Topologies (Regular, Jittered, Voronoi)
 
-* [ ] Implementare le strutture SoA/CSR di `WorldGraph` e l'enum `Tessellation` completo.
-* [ ] Implementare il supporto al parametro `jitter: f32` (con clamp in `[0.0, 0.45]`) ed estrazione duale tramite circocentri.
-* [ ] Implementare `GoldbergSphere` (suddivisione icosaedrica + duale di Voronoi + ordinamento antiorario dei vertici poligonali + allineamento polare).
-* [ ] Implementare `QuadSphere` (cubo sferico equi-angolare).
-* [ ] Implementare `PlanarHex`, `PlanarSquare`, `TorusHex` e `RingHex` (con flag `cell_is_boundary` e wrapping periodico).
-* [ ] Implementare il campionamento *Poisson Disk* / *Fibonacci lattice* e la triangolazione `delaunator` (con proiezione stereografica su sfera e replica periodica su toro/anello) per `VoronoiSphere`, `VoronoiPlane`, `VoronoiTorus` e `VoronoiRing`.
-* [ ] Implementare il rilassamento di Lloyd (`graph/relax.rs`) e l'ordinamento spaziale Z-order (`graph/ordering.rs`).
-* [ ] **Test Invarianti Topologici:** Verificare su tutte e 10 le varianti di `Tessellation` (inclusi test con `jitter = 0.0` e `jitter = 0.4`):
-  * Simmetria degli archi (`edge_twin[edge_twin[e]] == e`).
-  * Positività stretta di `cell_area`, `edge_distance`, `edge_shared_length` (nessun poligono degenerato o auto-intersecante).
-  * Ortogonalità e norma unitaria della base tangente $(\vec{n}_i, \vec{e}_{\text{east}}, \vec{e}_{\text{north}})$.
-  * Assenza di salti metrici sulle cuciture periodiche di `TorusHex`, `RingHex`, `VoronoiTorus` e `VoronoiRing`.
-  * Caratteristica di Eulero ($\chi = 2$ per sfere, $\chi = 0$ per tori/anelli, $\chi = 1$ per piani).
+* [ ] Implement the SoA/CSR structures of `WorldGraph` and the complete `Tessellation` enum.
+* [ ] Implement support for the `jitter: f32` parameter (clamped to `[0.0, 0.45]`) and dual extraction through circumcenters.
+* [ ] Implement `GoldbergSphere` (icosahedral subdivision + Voronoi dual + counterclockwise ordering of the polygon vertices + polar alignment).
+* [ ] Implement `QuadSphere` (equi-angular spherical cube).
+* [ ] Implement `PlanarHex`, `PlanarSquare`, `TorusHex` and `RingHex` (with the `cell_is_boundary` flag and periodic wrapping).
+* [ ] Implement *Poisson Disk* / *Fibonacci lattice* sampling and the `delaunator` triangulation (with stereographic projection on the sphere and periodic replication on the torus/ring) for `VoronoiSphere`, `VoronoiPlane`, `VoronoiTorus` and `VoronoiRing`.
+* [ ] Implement Lloyd relaxation (`graph/relax.rs`) and Z-order spatial ordering (`graph/ordering.rs`).
+* [ ] **Topological Invariant Tests:** Check on all 10 `Tessellation` variants (including tests with `jitter = 0.0` and `jitter = 0.4`):
+  * Edge symmetry (`edge_twin[edge_twin[e]] == e`).
+  * Strict positivity of `cell_area`, `edge_distance`, `edge_shared_length` (no degenerate or self-intersecting polygons).
+  * Orthogonality and unit norm of the tangent basis $(\vec{n}_i, \vec{e}_{\text{east}}, \vec{e}_{\text{north}})$.
+  * No metric jumps across the periodic seams of `TorusHex`, `RingHex`, `VoronoiTorus` and `VoronoiRing`.
+  * Euler characteristic ($\chi = 2$ for spheres, $\chi = 0$ for tori/rings, $\chi = 1$ for planes).
 
-### Fase 2: Tettonica ed Elevazione
+### Phase 2: Tectonics and Elevation
 
-* [ ] Implementare `tectonics/partition.rs` (crescita placche pesata con noise continuo sulla topologia).
-* [ ] Implementare il campo di velocità tangenziale per placca (quaternioni per sfere, vettori tangenti per piani/tori/anelli).
-* [ ] Implementare `tectonics/boundaries.rs` e `tectonics/uplift.rs` (convergenza, subduzione, rift, trascorrenza e decadimento geodetico).
-* [ ] Implementare `elevation/` (`field.rs`, `ocean.rs` con quantile d'area, `detail.rs` con noise 4D su toro, `quantize.rs`).
+* [ ] Implement `tectonics/partition.rs` (plate growth weighted by continuous noise on the topology).
+* [ ] Implement the tangential velocity field per plate (quaternions for spheres, tangent vectors for planes/tori/rings).
+* [ ] Implement `tectonics/boundaries.rs` and `tectonics/uplift.rs` (convergence, subduction, rifting, strike-slip and geodesic decay).
+* [ ] Implement `elevation/` (`field.rs`, `ocean.rs` with area quantile, `detail.rs` with 4D noise on the torus, `quantize.rs`).
 
-### Fase 3: Idrologia
+### Phase 3: Hydrology
 
-* [ ] Implementare `hydrology/cycles.rs` (*Priority-Flood* deterministico con tie-breaker su `CellId`).
-* [ ] Implementare `hydrology/flow.rs` e `hydrology/chain.rs` (accumulo portata pesato per $A_i$, estrazione fiumi e laghi).
-* [ ] Implementare `hydrology/carve.rs` e `hydrology/smooth.rs` (erosione fluviale e carving dell'alveo).
+* [ ] Implement `hydrology/cycles.rs` (deterministic *Priority-Flood* with `CellId` tie-breaker).
+* [ ] Implement `hydrology/flow.rs` and `hydrology/chain.rs` (discharge accumulation weighted by $A_i$, extraction of rivers and lakes).
+* [ ] Implement `hydrology/carve.rs` and `hydrology/smooth.rs` (fluvial erosion and riverbed carving).
 
-### Fase 4: Clima, Correnti e Biomi
+### Phase 4: Climate, Currents and Biomes
 
-* [ ] Implementare `climate/season.rs` e `climate/wind.rs` (insolazione da $\phi_i$ e vettori vento nella base tangente locale).
-* [ ] Implementare `climate/current.rs` (correnti oceaniche superficiali e deflessione costiera).
-* [ ] Implementare `climate/temperature.rs` e `climate/humidity.rs` (avvezione lungo gli archi pesata per $l_{ij}$ e ombra pluviometrica).
-* [ ] Implementare `biome.rs` e `region.rs` (assegnazione biomi e segmentazione regioni geografiche).
+* [ ] Implement `climate/season.rs` and `climate/wind.rs` (insolation from $\phi_i$ and wind vectors in the local tangent basis).
+* [ ] Implement `climate/current.rs` (surface ocean currents and coastal deflection).
+* [ ] Implement `climate/temperature.rs` and `climate/humidity.rs` (advection along the edges weighted by $l_{ij}$ and rain shadow).
+* [ ] Implement `biome.rs` and `region.rs` (biome assignment and geographic region segmentation).
 
-### Fase 5: Risorse, Fauna, Siti e Validazione
+### Phase 5: Resources, Fauna, Sites and Validation
 
-* [ ] Implementare `placement.rs`, `resource.rs` e `site.rs` (materiali, fauna, rovine e punti di spawn bilanciati).
-* [ ] Implementare un exporter di debug standalone (es. `.glb` / `.obj` con vertex colors per ispezionare placche, elevazione, fiumi, venti e biomi su ogni topologia).
-* [ ] Aggiornare `civ_headless` con test di determinismo *golden hash* e benchmark di performance (`worldgen_performance.rs`) su tutte e 10 le tessellazioni.
-* [ ] Aggiornare `civ_gdext` per selezionare la `Tessellation` e il `jitter` direttamente dalla UI di Godot (`generation_controls.gd`).
+* [ ] Implement `placement.rs`, `resource.rs` and `site.rs` (materials, fauna, ruins and balanced spawn points).
+* [ ] Implement a standalone debug exporter (e.g. `.glb` / `.obj` with vertex colors to inspect plates, elevation, rivers, winds and biomes on every topology).
+* [ ] Add *golden hash* determinism tests and performance benchmarks on all 10 tessellations.
+* [ ] Update `civ_gdext` in `CivGame` to select the `Tessellation` and the `jitter` directly from the Godot UI (`generation_controls.gd`).
