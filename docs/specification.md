@@ -14,7 +14,7 @@ The goal is a standalone Rust crate, `world-builder`, that generates complete pl
    * **Regular or Perturbed (*Jittered*) Grids:** fixed combinatorial topology, with the option to randomly perturb the centers (`jitter`) to break the checkerboard effect while keeping cells nearly uniform.
    * **Free Tessellations (*Irregular Voronoi / Blue Noise*):** no underlying lattice; the centers are sampled with *Poisson Disk Sampling* and relaxed with Lloyd's algorithm, producing fully organic convex polygonal cells.
 
-3. **Data-Oriented Layout (SoA - Structure of Arrays):** All cell and edge fields are stored in contiguous vectors (`Vec<T>`) indexed by `CellId(u32)` and `EdgeId` (`bergraph`'s dense `u32` edge id) to maximize CPU cache locality, enable deterministic parallelism and reduce the memory footprint.
+3. **Data-Oriented Layout (SoA - Structure of Arrays):** All cell and edge fields are stored in contiguous vectors (`Vec<T>`) indexed by `CellId(u32)` and `EdgeId::id()` (`bergraph`'s dense `u32` edge id) to maximize CPU cache locality, enable deterministic parallelism and reduce the memory footprint.
 
 4. **Vector Transport on Manifolds (Tangent Frames):** To simulate winds, ocean currents and plate drift uniformly on spheres, planes, tori and rings, every cell exposes a local orthonormal tangent basis $(\vec{e}_{\text{east}}, \vec{e}_{\text{north}})$.
 
@@ -77,8 +77,8 @@ pub struct WorldGraph {
     cell_count: u32,
 
     // --- Adjacency: bergraph graph with Compressed Sparse Row storage ---
-    /// Vertex i is cell `CellId(i)`; bergraph's vertex filters receive its id, so they read the
-    /// SoA fields below. Every half-edge (i -> j) carries its `EdgeId` as the key of bergraph's
+    /// Vertex i is cell `CellId(i)`; bergraph's vertex filters receive its `VertexId`, equal to the
+    /// cell index, so they read the SoA fields below. Every half-edge (i -> j) carries its `EdgeId` as the key of bergraph's
     /// edge views, indexing the edge fields below, and `AdjCsr::twin` gives its twin (j -> i).
     topology: Graph<(), AdjCsr>,
 
@@ -230,7 +230,7 @@ To support both the `jitter > 0` presets and the `Voronoi*` topologies without d
 The library does not place resources, fauna, ruins or spawn points: those rules belong to each consumer. It provides generic, deterministic building blocks on the graph that consumers combine with their own data:
 
 * **Graph Poisson-Disk Sampling:** selection of cells at a minimum geodesic distance from each other, restricted by a consumer-provided filter (e.g. biome, elevation, distance from rivers), with a seed.
-* **Neighborhood Queries:** cells within a geodesic radius of a cell (Dijkstra bounded by distance), and the shortest geodesic distance from a set of cells (e.g. the coast).
+* **Neighborhood Queries:** cells within a geodesic radius of a cell (`MultiSourceDijkstra::new(max_distance)` from that single cell), and the shortest geodesic distance from a set of cells (e.g. the coast).
 * **Cell Scoring:** ranking of cells by a consumer-provided utility function, with `CellId` as deterministic tie-breaker.
 
 ## 5. Algorithmic Sources and License Constraints
@@ -258,7 +258,7 @@ When writing the Rust modules, strictly respect the following legal separation:
    * *Rule:* Keep `jitter` below the documented threshold (§3.1), use only *Poisson Disk Sampling* + Lloyd relaxation on `Voronoi*` topologies, and check in the invariants that every half-edge has `edge_shared_length > 1e-6` and that the dual polygons are strictly convex and free of self-intersections; `build()` fails with `WorldgenError::DegenerateMesh` otherwise.
 
 3. **Periodic Seams (`TorusHex`, `RingHex`, `VoronoiTorus`, `VoronoiRing`):**
-   * Never compute distances, directions or gradients by subtracting `cell_position[j] - cell_position[i]`. Always use `edge_distance[e]`, `edge_direction[e]` and the tangent vectors precomputed while building the graph.
+   * Never compute distances, directions or gradients by subtracting `cell_position[j] - cell_position[i]`. Always use `edge_distance[e.id()]`, `edge_direction[e.id()]` and the tangent vectors precomputed while building the graph.
    * For procedural noise on `TorusHex` and `VoronoiTorus`, sample in $\mathbb{R}^4$ with the mapping $(u, v) \mapsto (\frac{a}{\pi}\cos(\frac{\pi u}{a}), \frac{a}{\pi}\sin(\frac{\pi u}{a}), \frac{1}{\pi}\cos(\pi v), \frac{1}{\pi}\sin(\pi v))$, which is seamless ($C^\infty$) and keeps the local scale equal on both axes.
 
 4. **Determinism and Parallelism:**
@@ -285,17 +285,17 @@ When writing the Rust modules, strictly respect the following legal separation:
 1. **No Engine Dependencies:** The crate depends on no rendering or game engine, and reads no files: configuration comes in as `WorldgenConfig`, the result goes out as `GeneratedWorld`.
 2. **Rendering Data Included:** `WorldGraph` exposes the dual mesh (`dual_vertices` / `cell_polygon_vertices`, already ordered counterclockwise), so engine bindings (e.g. Godot through `gdext`) can build meshes without recomputing geometry. The bindings live in the consumer projects, not in this crate.
 3. **Game Logic Outside:** Resources, fauna, sites and spawn points are computed by the consumers with the placement helpers of Stage 7.
-4. **Graph Library (`bergraph`):** The adjacency of `WorldGraph` is a `bergraph::Graph` with `AdjCsr` storage, built once from the full edge list with `GraphBuilder::build_csr_undirected` (stable counting sort: each cell keeps its neighbors in insertion order, which keeps the visits deterministic). `world-builder` uses its visits wherever they fit and implements the geophysical algorithms itself:
+4. **Graph Library (`bergraph`):** The adjacency of `WorldGraph` is a `bergraph::Graph` with `AdjCsr` storage, built once from the list of undirected edges, each given once, with `GraphBuilder::build_csr_undirected`, which creates both half-edges (stable counting sort: each cell keeps its neighbors in insertion order, which keeps the visits deterministic). `world-builder` uses its visits wherever they fit and implements the geophysical algorithms itself:
    * **From `bergraph`:** `MultiSourceDijkstra` (plate partitioning, distance from a set of cells such as the coast, cells within a radius), `Dijkstra` (single path, or the tree of paths to every cell with `visit_all`), `PriorityFlood` and `Bfs`, `ConnectedComponents` on filtered views (region segmentation), vertex and edge filters (e.g. land only, one plate only).
    * **In `world-builder`:** the lake water balance on top of the Priority-Flood, flow accumulation and Strahler order (the drainage network is a forest given by the steepest descent, ordered by elevation), finite volume operators, Lloyd relaxation.
-   * **Required from `bergraph`** before `world-builder` is published: a crates.io release under the name `bergraph` (§5); until then it is a git dependency pinned to a revision.
+   * **Required from `bergraph`** before `world-builder` is published: a crates.io release under the name `bergraph`; until then it is a git dependency pinned to a revision.
 
 ## 8. Operational Checklist
 
 ### Phase 0: Crate Setup
 
 * [ ] Publish `bergraph` on crates.io (§7.4).
-* [ ] Create the crate with its dependencies (`bergraph`, `glam` with `serde`, `serde`, `delaunator`, `libm`, optional `rayon` behind the `parallel` feature) and the lint configuration.
+* [ ] Create the crate with its dependencies (`bergraph` with its `serde` feature, `glam` with `serde`, `serde`, `delaunator`, `libm`, optional `rayon` behind the `parallel` feature) and the lint configuration.
 * [ ] Define `WorldgenConfig` with defaults and `WorldgenError`.
 * [ ] Add complete doc comments to the public modules and structs.
 
@@ -309,7 +309,7 @@ When writing the Rust modules, strictly respect the following legal separation:
 * [ ] Implement *Poisson Disk* / *Fibonacci lattice* sampling and the `delaunator` triangulation (with stereographic projection from a generator on the sphere and periodic replication on the torus/ring) for `VoronoiSphere`, `VoronoiPlane`, `VoronoiTorus` and `VoronoiRing`.
 * [ ] Implement Lloyd relaxation (`graph/relax.rs`) and Z-order spatial ordering (`graph/ordering.rs`).
 * [ ] **Topological Invariant Tests:** Check on all 10 `Tessellation` variants (including tests with `jitter = 0.0` and `jitter = DEFAULT_JITTER`):
-  * Edge symmetry (`twin(twin(e)) == e`).
+  * Edge symmetry (`AdjCsr::twin` of `topology` is an involution: `twin(twin(e)?) == Some(e)`).
   * Strict positivity of `cell_area`, `edge_distance`, `edge_shared_length` (no degenerate or self-intersecting polygons).
   * Orthogonality and unit norm of the tangent basis $(\vec{n}_i, \vec{e}_{\text{east}}, \vec{e}_{\text{north}})$, and `edge_direction` unit and tangent.
   * No metric jumps across the periodic seams of `TorusHex`, `RingHex`, `VoronoiTorus` and `VoronoiRing`.
