@@ -182,8 +182,8 @@ impl TryFrom<WorldGraphData> for WorldGraph {
 
 impl WorldGraph {
     /// Builds the graph of `tessellation`; `lloyd_iterations` overrides the default number of
-    /// Lloyd relaxation iterations (0 for regular grids, 1 for jittered ones), each one a pass
-    /// over every cell.
+    /// Lloyd relaxation iterations (0 for regular grids, 1 for jittered ones, 3 for Voronoi
+    /// ones), each one a pass over every cell.
     ///
     /// Above [`DEFAULT_JITTER`] triangles can flip, more likely the more cells there are, and
     /// the build then fails with [`WorldgenError::DegenerateMesh`] for some seeds.
@@ -204,6 +204,22 @@ impl WorldGraph {
                 reason: "must be in [0.0, 0.5)",
             }),
         };
+        let check_voronoi_cells = |max_cells: usize| {
+            if max_cells < 12 {
+                return Err(WorldgenError::InvalidParameter {
+                    name: "max_cells",
+                    reason: "a Voronoi tessellation has at least 12 cells",
+                });
+            }
+            // About six half-edges per cell must fit the u32 edge ids.
+            if max_cells as u128 * 6 > u128::from(u32::MAX) {
+                return Err(WorldgenError::InvalidParameter {
+                    name: "max_cells",
+                    reason: "too many cells for u32 edge ids",
+                });
+            }
+            Ok(())
+        };
         let check_ratio = |name, ratio: f32| match ratio.is_finite() && ratio > 0.0 {
             true => Ok(f64::from(ratio)),
             false => Err(WorldgenError::InvalidParameter {
@@ -212,6 +228,10 @@ impl WorldGraph {
             }),
         };
         let lloyd = |jitter: f64| lloyd_iterations.unwrap_or(u32::from(jitter > 0.0));
+        let voronoi_flat = |max_cells: usize, half: DVec2, period: DVec2| {
+            check_voronoi_cells(max_cells)?;
+            voronoi::flat(half, period, max_cells, seed, lloyd_iterations.unwrap_or(3))
+        };
         let sqrt_3 = 3f64.sqrt();
         let (max_cells, jitter) = match tessellation {
             Tessellation::GoldbergSphere { max_cells, jitter } => (max_cells, jitter),
@@ -233,19 +253,7 @@ impl WorldGraph {
                 return Self::from_sphere(tessellation, quad::generate(side as u32));
             }
             Tessellation::VoronoiSphere { max_cells } => {
-                if max_cells < 12 {
-                    return Err(WorldgenError::InvalidParameter {
-                        name: "max_cells",
-                        reason: "a VoronoiSphere has at least 12 cells",
-                    });
-                }
-                // About six half-edges per cell must fit the u32 edge ids.
-                if max_cells as u128 * 6 > u128::from(u32::MAX) {
-                    return Err(WorldgenError::InvalidParameter {
-                        name: "max_cells",
-                        reason: "too many cells for u32 edge ids",
-                    });
-                }
+                check_voronoi_cells(max_cells)?;
                 let (points, triangles) =
                     voronoi::sphere(max_cells, seed, lloyd_iterations.unwrap_or(3))?;
                 return Self::from_sphere(tessellation, dual::voronoi(points, &triangles)?);
@@ -327,11 +335,33 @@ impl WorldGraph {
                 let mesh = flat::hex(columns, rows, step, period, jitter, seed, lloyd(jitter))?;
                 return Self::from_flat(tessellation, mesh, flat::Surface::Ring { y_max });
             }
-            _ => {
-                return Err(WorldgenError::InvalidParameter {
-                    name: "tessellation",
-                    reason: "not implemented yet",
-                });
+            Tessellation::VoronoiPlane {
+                max_cells,
+                aspect_ratio,
+            } => {
+                let a = check_ratio("aspect_ratio", aspect_ratio)?;
+                let half = DVec2::new(a, 1.0);
+                let mesh = voronoi_flat(max_cells, half, DVec2::ZERO)?;
+                return Self::from_flat(tessellation, mesh, flat::Surface::Plane);
+            }
+            Tessellation::VoronoiTorus {
+                max_cells,
+                aspect_ratio,
+            } => {
+                let a = check_ratio("aspect_ratio", aspect_ratio)?;
+                let half = DVec2::new(a, 1.0);
+                let mesh = voronoi_flat(max_cells, half, 2.0 * half)?;
+                return Self::from_flat(tessellation, mesh, flat::Surface::Torus);
+            }
+            Tessellation::VoronoiRing {
+                max_cells,
+                width_ratio,
+            } => {
+                let y_max = core::f64::consts::PI * check_ratio("width_ratio", width_ratio)?;
+                let half = DVec2::new(core::f64::consts::PI, y_max);
+                let period = DVec2::new(core::f64::consts::TAU, 0.0);
+                let mesh = voronoi_flat(max_cells, half, period)?;
+                return Self::from_flat(tessellation, mesh, flat::Surface::Ring { y_max });
             }
         };
         check_jitter(jitter)?;
