@@ -14,7 +14,7 @@ The goal is a standalone Rust crate, `world-builder`, that generates complete pl
    * **Regular or Perturbed (*Jittered*) Grids:** fixed combinatorial topology, with the option to randomly perturb the centers (`jitter`) to break the checkerboard effect while keeping cells nearly uniform.
    * **Free Tessellations (*Irregular Voronoi / Blue Noise*):** no underlying lattice; the centers are sampled with *Poisson Disk Sampling* and relaxed with Lloyd's algorithm, producing fully organic convex polygonal cells.
 
-3. **Data-Oriented Layout (SoA - Structure of Arrays):** All cell and edge fields are stored in contiguous vectors (`Vec<T>`) indexed by `CellId(u32)` and `EdgeId(u32)` to maximize CPU cache locality, enable deterministic parallelism and reduce the memory footprint.
+3. **Data-Oriented Layout (SoA - Structure of Arrays):** All cell and edge fields are stored in contiguous vectors (`Vec<T>`) indexed by `CellId(u32)` and `EdgeId::id()` (`bergraph`'s dense `u32` edge id) to maximize CPU cache locality, enable deterministic parallelism and reduce the memory footprint.
 
 4. **Vector Transport on Manifolds (Tangent Frames):** To simulate winds, ocean currents and plate drift uniformly on spheres, planes, tori and rings, every cell exposes a local orthonormal tangent basis $(\vec{e}_{\text{east}}, \vec{e}_{\text{north}})$.
 
@@ -35,9 +35,8 @@ use serde::{Deserialize, Serialize};
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub struct CellId(pub u32);
 
-/// Dense identifier of an oriented half-edge (i -> j).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
-pub struct EdgeId(pub u32);
+/// Dense identifier of an oriented half-edge (i -> j): its id in the `bergraph` CSR.
+pub type EdgeId = bergraph::EdgeId<u32>;
 
 /// Recommended jitter: below the worst-case threshold where Delaunay triangles can flip (≈ 0.18).
 pub const DEFAULT_JITTER: f32 = 0.15;
@@ -78,12 +77,10 @@ pub struct WorldGraph {
     cell_count: u32,
 
     // --- Adjacency: bergraph graph with Compressed Sparse Row storage ---
-    /// Vertex i is cell `CellId(i)`, and its payload is that `CellId`, so that bergraph's vertex
-    /// filters can read the SoA fields below. Every half-edge (i -> j) is stored once, with
-    /// its `EdgeId` as payload: the edge fields below are indexed by it, keeping them SoA.
-    topology: Graph<CellId, AdjCsr<EdgeId, u32>>,
-    /// Opposite twin half-edge (j -> i) of every half-edge (i -> j).
-    edge_twin: Vec<EdgeId>,
+    /// Vertex i is cell `CellId(i)`; bergraph's vertex filters receive its `VertexId`, equal to the
+    /// cell index, so they read the SoA fields below. Every half-edge (i -> j) carries its `EdgeId` as the key of bergraph's
+    /// edge views, indexing the edge fields below, and `AdjCsr::twin` gives its twin (j -> i).
+    topology: Graph<(), AdjCsr>,
 
     // --- Edge Metric Properties ---
     /// Geodesic/metric distance between the generators of i and j (d_ij > 0).
@@ -218,9 +215,10 @@ To support both the `jitter > 0` presets and the `Voronoi*` topologies without d
 
 ### Stage 5: Hydrology (`hydrology/`)
 
-* **Resolution of Local Minima (`cycles.rs`):** **Priority-Flood** on the graph, seeded from the ocean cells, using a `BinaryHeap` keyed by `(OrderedFloat(elevation), CellId)` for full determinism. A depression becomes a real lake (endorheic or overflowing) or is filled as spurious according to the water balance of its basin: inflow from the precipitation of Stage 4 versus evaporation over the lake surface. If the world has no ocean, the lowest cell seeds the flood.
-* **Drainage and Discharge (`flow.rs`, `chain.rs`):** Computation of the steepest descent direction $(h_i - h_j) / d_{ij}$ for every emerged cell, upstream-to-downstream topological ordering and accumulation of the water discharge weighted by the area $A_i$ and the local precipitation. Extraction of the main river chains (`chain.rs`) with Strahler order.
-* **Erosion and Carving (`carve.rs`, `smooth.rs`):** Carving of river valleys proportional to discharge and slope (*stream power law*) and controlled smoothing of the longitudinal profiles.
+* **Resolution of Local Minima (`flood.rs`):** **Priority-Flood** on the graph with `bergraph`'s `PriorityFlood`, seeded from the ocean cells, with elevation as priority and ties broken by the lower `CellId` for full determinism. A depression becomes a real lake (endorheic or overflowing) or is filled as spurious according to the water balance of its basin: inflow from the precipitation of Stage 4 versus evaporation over the lake surface. If the world has no ocean, the lowest cell seeds the flood.
+* **Drainage and Discharge (`flow.rs`):** Every emerged cell drains towards the cell that flooded it (the `from` of the Priority-Flood), stored as `downstream: Option<EdgeId>`; reversing the flood order accumulates the discharge weighted by the area $A_i$ and the local precipitation. A cell is a river from the first cell above the discharge threshold whose elevation reaches the minimum source elevation, down to the mouth; Strahler order on the resulting forest.
+* **Lakes (`chain.rs`):** A lake is a connected set of flooded cells at the same water level, stored as a per-cell lake id and water level, not as links between cells. Lakes with no river in or out are removed. Thin arms of a lake become rivers: the core is the set of lake cells on a cycle of the lake component (edges that are not `bergraph` `Bridges`), the arms hanging off it by bridges are straightened into descending river paths when they have both an inflow and an outflow.
+* **Outlet Carving and Smoothing (`carve.rs`, `smooth.rs`):** Spurious depressions get a descending channel carved from their spill point (Barnes et al. 2014, priority-flood "by carving"), with a maximum drop per cell so it does not cut through real coastal relief, and never below sea level. A smoothing pass lowers the residual lakes and their river network by an amount that decreases with the distance from the lake. Drainage and lakes are recomputed after each of the two passes.
 * **Climate Update:** After carving and lake formation, temperature and humidity are recomputed on the cells whose elevation changed and around the lakes (lapse rate, lake evaporation); hydrology is not run again.
 
 ### Stage 6: Biomes and Geographic Regions (`biome.rs`, `region.rs`)
@@ -233,7 +231,7 @@ To support both the `jitter > 0` presets and the `Voronoi*` topologies without d
 The library does not place resources, fauna, ruins or spawn points: those rules belong to each consumer. It provides generic, deterministic building blocks on the graph that consumers combine with their own data:
 
 * **Graph Poisson-Disk Sampling:** selection of cells at a minimum geodesic distance from each other, restricted by a consumer-provided filter (e.g. biome, elevation, distance from rivers), with a seed.
-* **Neighborhood Queries:** cells within a geodesic radius of a cell (Dijkstra bounded by distance), and the shortest geodesic distance from a set of cells (e.g. the coast).
+* **Neighborhood Queries:** cells within a geodesic radius of a cell (`MultiSourceDijkstra::new(max_distance)` from that single cell), and the shortest geodesic distance from a set of cells (e.g. the coast).
 * **Cell Scoring:** ranking of cells by a consumer-provided utility function, with `CellId` as deterministic tie-breaker.
 
 ## 5. Algorithmic Sources and License Constraints
@@ -244,8 +242,10 @@ When writing the Rust modules, strictly respect the following legal separation:
   * *Priority-Flood* and *flow accumulation* (`hydrology/`).
   * Humidity diffusion and rain shadow model (`climate/humidity.rs`).
   * Biome classification matrices (`biome.rs`).
-* **`Mindwerks/plate-tectonics` (LGPL-3.0 License):** **Copying or translating its C++ source code is strictly forbidden**: a translation to Rust would be a derivative work and would have to be distributed under the LGPL-3.0. Its algorithm is also a different one: a raster simulation where plates move and collide on a heightmap, described in Lauri Viitanen's thesis *Physically Based Terrain Generation: Procedural Heightmap Generation Using Plate Tectonics* (2012). The `tectonics/` module of this library is instead a kinematic model on the plate margins (§4, Stage 2), designed directly on `WorldGraph`; the thesis is background reading only.
-* **Graph Library (`bergraph`):** Its license must allow distributing `world-builder` under MIT (MIT or Apache-2.0); a copyleft license such as AGPL-3.0 would bind every user of `world-builder` to its terms.
+* **`Mindwerks/plate-tectonics` (LGPL-3.0 License):** **Copying or translating its C++ source code is strictly forbidden**: a translation to Rust would be a derivative work and would have to be distributed under the LGPL-3.0. Its algorithm, a raster simulation where plates move and collide on a heightmap, is described in Lauri Viitanen's thesis *Physically Based Terrain Generation: Procedural Heightmap Generation Using Plate Tectonics* (2012). The algorithm and its ideas are reused, the code is not: before implementing `tectonics/` and the uplift of `elevation/`, reading the thesis and the algorithm's description is mandatory, to understand how plates interact (collision, subduction, rifting) and how mountain ranges and trenches form. The implementation is clean room: it is written from the thesis, and the C++ source is not read. The library does not simulate moving plates: it needs only each plate's general direction of motion, which decides where mountains and abysses form along the margins (§4, Stage 2).
+* **Graph Library (`bergraph`):** MIT License, compatible with distributing `world-builder` under MIT.
+* **Noise and PRNG (`noise`, `rand_pcg` - MIT/Apache-2.0):** Coherent noise (OpenSimplex 3D/4D, fBm) and the seeded PRNG.
+* **Icosphere (`hexasphere` - MIT/Apache-2.0):** Subdivided icosahedron for `GoldbergSphere`.
 * **Triangulation (`delaunator` - ISC License):** Freely usable to build the `Voronoi*` meshes on the plane, torus, ring and projected sphere.
 
 ## 6. Technical Challenges, Invariants and Code Standards
@@ -261,7 +261,7 @@ When writing the Rust modules, strictly respect the following legal separation:
    * *Rule:* Keep `jitter` below the documented threshold (§3.1), use only *Poisson Disk Sampling* + Lloyd relaxation on `Voronoi*` topologies, and check in the invariants that every half-edge has `edge_shared_length > 1e-6` and that the dual polygons are strictly convex and free of self-intersections; `build()` fails with `WorldgenError::DegenerateMesh` otherwise.
 
 3. **Periodic Seams (`TorusHex`, `RingHex`, `VoronoiTorus`, `VoronoiRing`):**
-   * Never compute distances, directions or gradients by subtracting `cell_position[j] - cell_position[i]`. Always use `edge_distance[e]`, `edge_direction[e]` and the tangent vectors precomputed while building the graph.
+   * Never compute distances, directions or gradients by subtracting `cell_position[j] - cell_position[i]`. Always use `edge_distance[e.id()]`, `edge_direction[e.id()]` and the tangent vectors precomputed while building the graph.
    * For procedural noise on `TorusHex` and `VoronoiTorus`, sample in $\mathbb{R}^4$ with the mapping $(u, v) \mapsto (\frac{a}{\pi}\cos(\frac{\pi u}{a}), \frac{a}{\pi}\sin(\frac{\pi u}{a}), \frac{1}{\pi}\cos(\pi v), \frac{1}{\pi}\sin(\pi v))$, which is seamless ($C^\infty$) and keeps the local scale equal on both axes.
 
 4. **Determinism and Parallelism:**
@@ -270,6 +270,7 @@ When writing the Rust modules, strictly respect the following legal separation:
    * Inherently sequential steps (Priority-Flood, Dijkstra, topological sorts) stay single-threaded.
    * `HashMap`/`HashSet` are forbidden (use `BTreeMap`/`BTreeSet` or indexed `Vec`s), and so is mutating an RNG shared between threads (derive a deterministic sub-seed per cell or chunk by hashing the global `seed` and the `CellId`).
    * Float sorting uses `total_cmp` with `CellId` as tie-breaker, never `partial_cmp`.
+   * Randomness comes from `rand_pcg::Pcg64` seeded per stage from the global `seed`; random directions are sampled by rejection in the cube and normalized, not with `rand_distr`, whose samplers call `std` trigonometry. Noise uses `noise`'s OpenSimplex and fBm, which need only arithmetic, `floor` and `sqrt`.
 
 5. **Resolution-Independent Calibration (`max_cells`):**
    * All influence radii (width of mountain ranges, coastal moderation radius, minimum distances in the placement helpers) must be expressed as fractions of the planetary radius or multiples of the mean cell distance $\bar{d} = \frac{1}{|E|}\sum d_{ij}$, never as a fixed number of BFS steps.
@@ -288,37 +289,31 @@ When writing the Rust modules, strictly respect the following legal separation:
 1. **No Engine Dependencies:** The crate depends on no rendering or game engine, and reads no files: configuration comes in as `WorldgenConfig`, the result goes out as `GeneratedWorld`.
 2. **Rendering Data Included:** `WorldGraph` exposes the dual mesh (`dual_vertices` / `cell_polygon_vertices`, already ordered counterclockwise), so engine bindings (e.g. Godot through `gdext`) can build meshes without recomputing geometry. The bindings live in the consumer projects, not in this crate.
 3. **Game Logic Outside:** Resources, fauna, sites and spawn points are computed by the consumers with the placement helpers of Stage 7.
-4. **Graph Library (`bergraph`):** The adjacency of `WorldGraph` is a `bergraph::Graph` with `AdjCsr` storage, built once from the full edge list (stable counting sort: each cell keeps its neighbors in insertion order, which keeps the visits deterministic). `world-builder` uses its visits wherever they fit and implements the geophysical algorithms itself:
-   * **From `bergraph`:** `MultiSourceDijkstra` (plate partitioning, distance from a set of cells such as the coast), `Dijkstra` and `Bfs`, `ConnectedComponents` on filtered views (region segmentation), vertex and edge filters (e.g. land only, one plate only).
-   * **In `world-builder`:** Priority-Flood, flow accumulation and Strahler order (the drainage network is a forest given by the steepest descent, ordered by elevation), finite volume operators, Lloyd relaxation.
-   * **Required from `bergraph`** before the stages that need them:
-     * a permissive license and a crates.io release under the name `bergraph` (§5);
-     * a public way to build a `Graph` from vertices and a full edge list in one step;
-     * Dijkstra and multi-source Dijkstra with an edge cost given by a closure, since costs depend on data outside the edge payload (noise-perturbed $d_{ij}$ in plate partitioning);
-     * Dijkstra bounded by a maximum distance, for neighborhood queries and graph Poisson-disk sampling without visiting the whole graph;
-     * `Send + Sync` vertex and edge filters, so that filtered views can be shared between `rayon` threads;
-     * heap ordering with `total_cmp` instead of `partial_cmp`, and ties broken deterministically in the single-source Dijkstra too.
+4. **Graph Library (`bergraph`):** The adjacency of `WorldGraph` is a `bergraph::Graph` with `AdjCsr` storage, built once from the list of undirected edges, each given once, with `GraphBuilder::build_csr_undirected`, which creates both half-edges (stable counting sort: each cell keeps its neighbors in insertion order, which keeps the visits deterministic). `world-builder` uses its visits wherever they fit and implements the geophysical algorithms itself:
+   * **From `bergraph`:** `MultiSourceDijkstra` (plate partitioning, distance from a set of cells such as the coast, cells within a radius), `Dijkstra` (single path, or the tree of paths to every cell with `visit_all`), `PriorityFlood`, `Bridges` (lake arms), `ConnectedComponents` on filtered views (region segmentation), vertex and edge filters (e.g. land only, one plate only).
+   * **In `world-builder`:** the lake water balance on top of the Priority-Flood, flow accumulation and Strahler order (the drainage network is a forest given by the steepest descent, ordered by elevation), finite volume operators, Lloyd relaxation.
+   * **Precision:** `bergraph`'s costs, distances and flood levels are `f64`; the `f32` fields are widened when passed in and the results narrowed back to `f32` when stored; both conversions are deterministic.
+   * **Required from `bergraph`** before `world-builder` is published: a crates.io release under the name `bergraph`; until then it is a git dependency pinned to a revision.
 
 ## 8. Operational Checklist
 
+Phases 1-5 build the whole pipeline on `GoldbergSphere`, the topology CivGame already generates (§9), so every algorithm is validated end to end before the other topologies are added in Phase 6. The algorithms work on `WorldGraph` only, so they do not change when topologies are added. Before each item, compare its CivGame and worldengine counterparts in §9.
+
 ### Phase 0: Crate Setup
 
-* [ ] Add the missing `bergraph` features listed in §7.4 (in the `bergraph` repository).
-* [ ] Create the crate with its dependencies (`bergraph`, `glam` with `serde`, `serde`, `delaunator`, `libm`, `ordered-float`, optional `rayon` behind the `parallel` feature) and the lint configuration.
+* [ ] Publish `bergraph` on crates.io (§7.4).
+* [ ] Create the crate with its dependencies (`bergraph` with its `serde` feature, `glam` with `serde`, `serde`, `delaunator`, `hexasphere`, `noise`, `rand_pcg`, `libm`, optional `rayon` behind the `parallel` feature) and the lint configuration.
 * [ ] Define `WorldgenConfig` with defaults and `WorldgenError`.
 * [ ] Add complete doc comments to the public modules and structs.
 
-### Phase 1: Metric Graph (`WorldGraph`) and Topologies (Regular, Jittered, Voronoi)
+### Phase 1: Metric Graph (`WorldGraph`) and `GoldbergSphere`
 
-* [ ] Implement the SoA/CSR structures of `WorldGraph` (with read-only accessors) and the complete `Tessellation` enum.
+* [ ] Implement the SoA/CSR structures of `WorldGraph` (with read-only accessors) and the complete `Tessellation` enum (variants other than `GoldbergSphere` return an error until Phase 6).
 * [ ] Implement the user-set `jitter: f32` parameter (range check, `DEFAULT_JITTER`, documented instability threshold) and dual extraction through circumcenters.
 * [ ] Implement `GoldbergSphere` (icosahedral subdivision + Voronoi dual + counterclockwise ordering of the polygon vertices + polar alignment).
-* [ ] Implement `QuadSphere` (equi-angular spherical cube).
-* [ ] Implement `PlanarHex`, `PlanarSquare`, `TorusHex` and `RingHex` (with the `cell_is_boundary` flag and periodic wrapping).
-* [ ] Implement *Poisson Disk* / *Fibonacci lattice* sampling and the `delaunator` triangulation (with stereographic projection from a generator on the sphere and periodic replication on the torus/ring) for `VoronoiSphere`, `VoronoiPlane`, `VoronoiTorus` and `VoronoiRing`.
 * [ ] Implement Lloyd relaxation (`graph/relax.rs`) and Z-order spatial ordering (`graph/ordering.rs`).
-* [ ] **Topological Invariant Tests:** Check on all 10 `Tessellation` variants (including tests with `jitter = 0.0` and `jitter = DEFAULT_JITTER`):
-  * Edge symmetry (`edge_twin[edge_twin[e]] == e`).
+* [ ] **Topological Invariant Tests**, run on `GoldbergSphere` with `jitter = 0.0` and `jitter = DEFAULT_JITTER`, and on every topology added in Phase 6:
+  * Edge symmetry (`AdjCsr::twin` of `topology` is an involution: `twin(twin(e)?) == Some(e)`).
   * Strict positivity of `cell_area`, `edge_distance`, `edge_shared_length` (no degenerate or self-intersecting polygons).
   * Orthogonality and unit norm of the tangent basis $(\vec{n}_i, \vec{e}_{\text{east}}, \vec{e}_{\text{north}})$, and `edge_direction` unit and tangent.
   * No metric jumps across the periodic seams of `TorusHex`, `RingHex`, `VoronoiTorus` and `VoronoiRing`.
@@ -326,6 +321,7 @@ When writing the Rust modules, strictly respect the following legal separation:
 
 ### Phase 2: Tectonics and Elevation
 
+* [ ] Read Viitanen's thesis and the description of the `plate-tectonics` algorithm (§5), without its source code: how plates interact and how mountain ranges and trenches form. Only each plate's general direction of motion is modeled.
 * [ ] Implement `tectonics/partition.rs` (plate growth weighted by continuous noise on the topology).
 * [ ] Implement the tangential velocity field per plate (Euler rotations for spheres, tangent vectors for planes/tori/rings).
 * [ ] Implement `tectonics/boundaries.rs` and `tectonics/uplift.rs` (convergence, subduction, rifting, strike-slip and geodesic decay).
@@ -339,14 +335,46 @@ When writing the Rust modules, strictly respect the following legal separation:
 
 ### Phase 4: Hydrology, Biomes and Regions
 
-* [ ] Implement `hydrology/cycles.rs` (deterministic *Priority-Flood* with `CellId` tie-breaker and lake water balance).
-* [ ] Implement `hydrology/flow.rs` and `hydrology/chain.rs` (discharge accumulation weighted by $A_i$, extraction of rivers and lakes).
-* [ ] Implement `hydrology/carve.rs` and `hydrology/smooth.rs` (fluvial erosion and riverbed carving), followed by the climate update.
+* [ ] Implement `hydrology/flood.rs` (deterministic *Priority-Flood* through `bergraph` and lake water balance).
+* [ ] Implement `hydrology/flow.rs` and `hydrology/chain.rs` (discharge accumulation weighted by $A_i$, river visibility, lakes and the straightening of their arms).
+* [ ] Implement `hydrology/carve.rs` and `hydrology/smooth.rs` (outlet carving and residual lake smoothing), followed by the climate update.
 * [ ] Implement `biome.rs` (default table, replaceable) and `region.rs` (geographic region segmentation).
 
 ### Phase 5: Placement Helpers and Validation
 
 * [ ] Implement `placement.rs` (graph Poisson-disk sampling, neighborhood queries, cell scoring).
 * [ ] Implement a standalone debug exporter (e.g. `.glb` / `.obj` with vertex colors to inspect plates, elevation, rivers, winds and biomes on every topology).
-* [ ] Add *golden hash* determinism tests on all 10 tessellations, run with and without the `parallel` feature and on the CI platforms (including WASM), checking that the hashes match.
-* [ ] Add performance benchmarks on all 10 tessellations, single-threaded and with `parallel`.
+* [ ] Add *golden hash* determinism tests, run with and without the `parallel` feature and on the CI platforms (including WASM), checking that the hashes match; extended to every topology added in Phase 6.
+* [ ] Add performance benchmarks, single-threaded and with `parallel`; extended to every topology added in Phase 6.
+
+### Phase 6: Other Topologies
+
+* [ ] Implement `QuadSphere` (equi-angular spherical cube).
+* [ ] Implement `PlanarHex`, `PlanarSquare`, `TorusHex` and `RingHex` (with the `cell_is_boundary` flag and periodic wrapping).
+* [ ] Implement *Poisson Disk* / *Fibonacci lattice* sampling and the `delaunator` triangulation (with stereographic projection from a generator on the sphere and periodic replication on the torus/ring) for `VoronoiSphere`, `VoronoiPlane`, `VoronoiTorus` and `VoronoiRing`.
+
+## 9. Porting from CivGame and worldengine
+
+`world-builder` is extracted from the world generation of [CivGame](https://github.com/Berack96/CivGame) (`native/crates/civ_worldgen`, reference revision `566286c`), which generates a hexagonal sphere for one game. Its data model does not fit this library (at most 64,002 cells in `u16` ids, only 5- or 6-sided cells, positions quantized to `i16`, one metadata struct per cell, distances in BFS steps, polygons on barycenters, `std` trigonometry), so the crate is written from scratch on `WorldGraph`; its algorithms, already tuned, are ported instead of being redesigned.
+
+**Rule:** before implementing a module, read its CivGame counterpart below and port its logic, adapting only what the data model and this specification require (geodesic distances instead of BFS steps, `EdgeId` instead of neighbor slots, areas instead of cell counts, `libm`). A module is redesigned only where the counterpart is missing or contradicts this specification, and the reason goes in the PR. The tuned values in CivGame's `config/worldgen/*.yaml` are the starting defaults of `WorldgenConfig`, converted to the units of this library.
+
+**Second source, `Mindwerks/worldengine`:** CivGame is not the only reference. worldengine (MIT, §5) implements the same steps on a 2D pixel grid, and its algorithms have already been used and evaluated by others, so they weigh more: where it covers a step, it is the base, and CivGame is used where worldengine does not reach (margin-based tectonics, the spherical graph, the refinement of rivers and lakes) or where CivGame is measurably better. Each step is compared with both sources before it is implemented, and the PR states which one was followed and why. The algorithm is ported from pixels to the graph (the 8 neighbors become the graph neighbors, pixels become areas $A_i$, steps become $d_{ij}$); its code is translated only when that is the simplest way, with the MIT header of §5. Its modules (`worldengine/simulations/`) map to this library as follows: `erosion.py`, `hydrology.py`, `irrigation.py` to `hydrology/`; `temperature.py`, `precipitation.py`, `humidity.py` to `climate/`; `biome.py`, `icecap.py`, `permeability.py` to `biome.rs`. Its tectonics comes from `Mindwerks/plate-tectonics`, whose code is never read (§5).
+
+| CivGame (`civ_worldgen/src/`) | `world-builder` | Port |
+| :--- | :--- | :--- |
+| `graph/icosphere.rs` | `graph/icosphere.rs` | Icosphere sampling with `hexasphere` and dual construction; dual vertices on circumcenters instead of barycenters |
+| `graph/poles.rs` | `graph/poles.rs` | As is: a pentagon on the north pole |
+| `graph/ordering.rs` | `graph/ordering.rs` | `tangent_frame` / `order_around` for counterclockwise polygons; neighbor order comes from the CSR |
+| `graph/relax.rs` | `graph/relax.rs` | Replaced by Lloyd relaxation on the generators (§4, Stage 1) |
+| `tectonics/partition.rs` | `tectonics/partition.rs` | Noise-warped weighted growth on `MultiSourceDijkstra`, cost scaled by $d_{ij}$ |
+| `tectonics/boundaries.rs` | `tectonics/boundaries.rs` | Per plate pair classification and strength, with `edge_direction`; tangent velocities on non-spherical topologies |
+| `tectonics/uplift.rs` | `tectonics/uplift.rs` | Decay profiles, on geodesic distances in units of $\bar{d}$ |
+| `elevation/` | `elevation/` | Field composition, coastline noise, freeboard blending, ocean quantile on area |
+| `climate/` | `climate/` | Wind bands with smooth transitions on `cell_tangent_east/north`, temperature, humidity, currents |
+| `hydrology/flow.rs` | `hydrology/flow.rs` | Flood replaced by `bergraph`'s `PriorityFlood`; accumulation and river visibility kept |
+| `hydrology/carve.rs`, `smooth.rs` | same names | Outlet carving and residual lake smoothing, on `f32` elevations |
+| `hydrology/chain.rs` | `hydrology/chain.rs` | Lake core and arm straightening, bridges from `bergraph`'s `Bridges` |
+| `hydrology/cycles.rs`, `mod.rs` (`SideMask`) | dropped | Rivers as `downstream: Option<EdgeId>` and lakes as a per-cell lake id have no cycles to close |
+| `biome.rs`, `region.rs` | `biome.rs`, `region.rs` | Classification logic; regions by flood-fill instead of a fixed count |
+| `resource.rs`, `site.rs`, `placement.rs` | stay in CivGame | Game logic, built on the helpers of Stage 7 |
