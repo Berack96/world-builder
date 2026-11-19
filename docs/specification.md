@@ -209,9 +209,9 @@ To support both the `jitter > 0` presets and the `Voronoi*` topologies without d
 
 ### Stage 4: Climate and Circulation (`climate/`)
 
-* **Seasonality and Insolation (`season.rs`):** Computation of the mean solar radiation and of the seasonal range as a function of the intrinsic latitude $\phi_i$ and of the configured axial tilt.
-* **Winds and Ocean Currents (`wind.rs`, `current.rs`):** Generation of the planetary wind belts (trade winds, westerlies, polar easterlies) along $(\vec{e}_{\text{east}}, \vec{e}_{\text{north}})$, modulated by the land-sea thermal gradients. The deflection that turns them east or west is a function of $\phi_i$ (its sign selects the hemisphere), so it is defined on every topology, not only on spheres. Surface ocean circulation (`current.rs`) on submerged cells: currents driven by the wind field with the same latitude-based deflection, then deflected along the continental margins (warm/cold coastal currents).
-* **Temperature and Humidity (`temperature.rs`, `humidity.rs`):** Per-cell temperature (latitude, altitude lapse rate, oceanic moderation and currents). Advection of humidity along the oriented edges weighted by the flux through the shared side $l_{ij}$, evaporation over the oceans and orographic precipitation on the windward slopes. The output includes the precipitation and evaporation fields used by Stage 5.
+* **Seasonality and Insolation (`season.rs`):** Annual mean insolation from the intrinsic latitude $\phi_i$ and the configured axial tilt (second-order Legendre fit), and the seasonal range from the difference between the daily insolation at the two solstices, damped over the ocean and, in proportion to the marine air reaching them, over the coasts.
+* **Winds and Ocean Currents (`wind.rs`, `current.rs`):** Planetary wind belts (trade winds, westerlies, polar easterlies) along $(\vec{e}_{\text{east}}, \vec{e}_{\text{north}})$, with smooth transitions that turn the wind poleward across each band boundary, then deflected away from higher neighbors and towards lower ones, and modulated by the land-sea thermal gradients: the wind turns towards warmer surface by the gradient of the temperature left after removing latitude, noise and altitude, taken from a first temperature pass on the prevailing winds, by at most 30°. The hemisphere is the sign of $\phi_i$, so the belts are defined on every topology, not only on spheres. Surface ocean circulation (`current.rs`) on ocean cells: the wind turned by the Ekman angle (right in the northern hemisphere, left in the southern), with the component flowing into land removed so currents run along the continental margins.
+* **Temperature and Humidity (`temperature.rs`, `humidity.rs`):** Sea-level temperature from latitude plus fractal noise; the sea surface is carried by the currents while it relaxes to the local temperature; marine air carried inland by the wind pulls the coasts towards the sea temperature; altitude lapse rate on land. Humidity is the steady state of an upwind finite volume advection along the oriented edges, with the flux through the shared side $l_{ij}$: over the ocean the air moves towards its temperature-dependent capacity (evaporation), over land it rains out with distance, rains more where the wind climbs (orographic precipitation, rain shadow behind the crests) and condenses above capacity. The output includes the precipitation field and the evaporation field (actual over the ocean, potential evaporation of open water elsewhere) used by Stage 5.
 
 ### Stage 5: Hydrology (`hydrology/`)
 
@@ -240,7 +240,7 @@ When writing the Rust modules, strictly respect the following legal separation:
 
 * **`Mindwerks/worldengine` (MIT License):** Usable as a direct reference for porting to Rust (keeping the MIT copyright header in the derived files) for:
   * *Priority-Flood* and *flow accumulation* (`hydrology/`).
-  * Humidity diffusion and rain shadow model (`climate/humidity.rs`).
+  * Moisture capacity curve over temperature (`climate/humidity.rs`); worldengine has no winds, no moisture advection and no rain shadow.
   * Biome classification matrices (`biome.rs`).
 * **`Mindwerks/plate-tectonics` (LGPL-3.0 License):** **Copying or translating its C++ source code is strictly forbidden**: a translation to Rust would be a derivative work and would have to be distributed under the LGPL-3.0. Its algorithm, a raster simulation where plates move and collide on a heightmap, is described in Lauri Viitanen's thesis *Physically Based Terrain Generation: Procedural Heightmap Generation Using Plate Tectonics* (2012). The algorithm and its ideas are reused, the code is not: before implementing `tectonics/` and the uplift of `elevation/`, reading the thesis and the algorithm's description is mandatory, to understand how plates interact (collision, subduction, rifting) and how mountain ranges and trenches form. The implementation is clean room: it is written from the thesis, and the C++ source is not read. The library does not simulate moving plates: it needs only each plate's general direction of motion, which decides where mountains and abysses form along the margins (§4, Stage 2).
 * **Graph Library (`bergraph`):** MIT License, compatible with distributing `world-builder` under MIT.
@@ -328,13 +328,13 @@ Phases 1-5 build the whole pipeline on `GoldbergSphere`, the topology CivGame al
 
 ### Phase 3: Climate and Currents
 
-* [ ] Implement `climate/season.rs` and `climate/wind.rs` (insolation from $\phi_i$ and wind vectors in the local tangent basis).
-* [ ] Implement `climate/current.rs` (surface ocean currents and coastal deflection).
-* [ ] Implement `climate/temperature.rs` and `climate/humidity.rs` (advection along the edges weighted by $l_{ij}$, rain shadow, precipitation and evaporation fields).
+* [x] Implement `climate/season.rs` and `climate/wind.rs` (insolation from $\phi_i$ and wind vectors in the local tangent basis).
+* [x] Implement `climate/current.rs` (surface ocean currents and coastal deflection).
+* [x] Implement `climate/temperature.rs` and `climate/humidity.rs` (advection along the edges weighted by $l_{ij}$, rain shadow, precipitation and evaporation fields).
 
 ### Phase 4: Hydrology, Biomes and Regions
 
-* [ ] Implement `hydrology/flood.rs` (deterministic *Priority-Flood* through `bergraph` and lake water balance).
+* [ ] Implement `hydrology/flood.rs` (deterministic *Priority-Flood* through `bergraph` and lake water balance, calibrating Stage 4's evaporation over land, which is the potential evaporation of open water).
 * [ ] Implement `hydrology/flow.rs` and `hydrology/chain.rs` (discharge accumulation weighted by $A_i$, river visibility, lakes and the straightening of their arms).
 * [ ] Implement `hydrology/carve.rs` and `hydrology/smooth.rs` (outlet carving and residual lake smoothing), followed by the climate update.
 * [ ] Implement `biome.rs` (default table, replaceable) and `region.rs` (geographic region segmentation).

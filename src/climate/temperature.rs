@@ -1,0 +1,76 @@
+//! Temperature: latitude and noise at sea level, sea surface carried by the currents, coasts
+//! moderated by the marine air the wind brings inland, lapse rate on land.
+
+use noise::{Fbm, NoiseFn, OpenSimplex};
+
+use super::{ClimateConfig, Transport};
+use crate::{WorldGraph, WorldgenError};
+
+/// Sea-level temperature of each cell from its latitude plus fractal noise, in °C.
+pub(super) fn sea_level(
+    graph: &WorldGraph,
+    config: &ClimateConfig,
+    latitude: &[f32],
+    noise_seed: u32,
+) -> Vec<f32> {
+    let range = config.temperature_equator - config.temperature_pole;
+    let noise = Fbm::<OpenSimplex>::new(noise_seed);
+    latitude
+        .iter()
+        .zip(graph.cell_position())
+        .map(|(&l, p)| {
+            let detail = noise.get(p.as_dvec3().to_array()) as f32;
+            config.temperature_pole
+                + range * (libm::cosf(l).clamp(0.0, 1.0) + config.temperature_noise * detail)
+        })
+        .collect()
+}
+
+/// Temperature of each cell, in °C, and the share of marine air over it, in `[0, 1]`.
+pub(super) fn temperatures(
+    graph: &WorldGraph,
+    config: &ClimateConfig,
+    sea_level: &[f32],
+    land_height: &[f32],
+    is_ocean: &[bool],
+    (wind, current): (&Transport, &Transport),
+) -> Result<(Vec<f32>, Vec<f32>), WorldgenError> {
+    let areas = graph.cell_area();
+
+    // Temperature is carried, not accumulated: each cell mixes the water or air flowing in
+    // with the local value, whatever the divergence of the flow.
+    let mixing = 1.0 / config.current_mixing_distance;
+    let water = current.advect(graph, |i, inflow, incoming, _| {
+        if !is_ocean[i] {
+            return sea_level[i];
+        }
+        let local = areas[i] * mixing;
+        (inflow + local * sea_level[i]) / (incoming + local)
+    })?;
+
+    // Share of marine air over each cell and the sea temperature it carries.
+    let decay = 1.0 / config.rain_distance;
+    let marine_air = |source: &dyn Fn(usize) -> f32| {
+        wind.advect(graph, |i, inflow, incoming, _| {
+            if is_ocean[i] {
+                source(i)
+            } else {
+                inflow / (incoming + areas[i] * decay)
+            }
+        })
+    };
+    let marine = marine_air(&|_| 1.0)?;
+    let marine_heat = marine_air(&|i| water[i])?;
+
+    let temperature = (0..sea_level.len())
+        .map(|i| {
+            if is_ocean[i] {
+                return water[i];
+            }
+            let moderated = sea_level[i]
+                + config.coastal_current_strength * (marine_heat[i] - marine[i] * sea_level[i]);
+            moderated - config.elevation_lapse * land_height[i]
+        })
+        .collect();
+    Ok((temperature, marine))
+}
