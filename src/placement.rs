@@ -10,7 +10,7 @@ use bergraph::graph_visit::MultiSourceDijkstra;
 use rand_core::{Rng, SeedableRng};
 use rand_pcg::Pcg64;
 
-use crate::seed::{self, sub_seed};
+use crate::seed::{PLACEMENT, sub_seed};
 use crate::{CellId, WorldGraph, WorldgenError};
 
 fn check_radius(name: &'static str, radius: f32) -> Result<(), WorldgenError> {
@@ -91,7 +91,7 @@ pub fn poisson_disk(
         .map(CellId)
         .filter(|&c| filter(c))
         .collect();
-    let mut rng = Pcg64::seed_from_u64(sub_seed(seed, seed::PLACEMENT));
+    let mut rng = Pcg64::seed_from_u64(sub_seed(seed, PLACEMENT));
     for i in (1..candidates.len()).rev() {
         // shortcut: modulo bias of at most len / 2^64, negligible for any graph size.
         let j = (rng.next_u64() % (i as u64 + 1)) as usize;
@@ -113,7 +113,8 @@ pub fn poisson_disk(
     Ok(samples)
 }
 
-/// All cells ranked by `utility`, highest first; ties go to the lower `CellId`.
+/// All cells ranked by `utility`, highest first; ties go to the lower `CellId`, and a NaN
+/// utility is ordered by `f32::total_cmp` (above every number when positive).
 pub fn rank_cells(graph: &WorldGraph, utility: impl Fn(CellId) -> f32) -> Vec<CellId> {
     let mut scored: Vec<(f32, CellId)> = (0..graph.cell_count())
         .map(|i| (utility(CellId(i)), CellId(i)))
