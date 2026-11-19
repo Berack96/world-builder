@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 
-use crate::{ElevationConfig, TectonicsConfig};
+use crate::{ClimateConfig, ElevationConfig, TectonicsConfig};
 
 /// Parameters of the generation stages, with sensible defaults; consumers load it from any
 /// format through `serde`, the library reads no files.
@@ -12,4 +12,6 @@ pub struct WorldgenConfig {
     pub tectonics: TectonicsConfig,
     /// Elevation field and sea level.
     pub elevation: ElevationConfig,
+    /// Climate, winds and currents.
+    pub climate: ClimateConfig,
 }
