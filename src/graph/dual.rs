@@ -3,6 +3,63 @@
 
 use glam::DVec3;
 
+use crate::WorldgenError;
+
+/// Cells, polygons and edges of a spherical mesh.
+pub(super) struct Mesh {
+    pub points: Vec<DVec3>,
+    pub corners: Vec<DVec3>,
+    /// Corners of each cell polygon, counterclockwise seen from outside.
+    pub polygons: Vec<Vec<u32>>,
+    /// Undirected edges `[a, b, x, y]`: cells `a < b`, corners `x` and `y` of their shared side.
+    pub edges: Vec<[u32; 4]>,
+}
+
+/// Voronoi dual of a spherical Delaunay triangulation with counterclockwise triangles.
+pub(super) fn voronoi(points: Vec<DVec3>, triangles: &[[u32; 3]]) -> Result<Mesh, WorldgenError> {
+    let corners = circumcenters(&points, triangles);
+    let polygons = polygons(&points, triangles, &corners);
+
+    // Triangle on the left of each half-edge, looked up by binary search.
+    let mut left: Vec<((u32, u32), u32)> = triangles
+        .iter()
+        .enumerate()
+        .flat_map(|(t, tri)| (0..3).map(move |k| ((tri[k], tri[(k + 1) % 3]), t as u32)))
+        .collect();
+    left.sort_unstable();
+    let left_of = |a: u32, b: u32| {
+        left.binary_search_by_key(&(a, b), |&(edge, _)| edge)
+            .map(|i| left[i].1)
+            .map_err(|_| WorldgenError::DegenerateMesh("an edge borders one triangle only"))
+    };
+    // Delaunay: the far vertex of the opposite triangle lies outside the circumcircle of `t`.
+    let delaunay = |t: u32, opposite: u32, a: u32, b: u32| {
+        let far = triangles[opposite as usize]
+            .into_iter()
+            .find(|&v| v != a && v != b)
+            .unwrap_or(a);
+        let center = corners[t as usize];
+        center.dot(points[far as usize]) <= center.dot(points[a as usize]) + 1e-12
+    };
+
+    let mut edges = Vec::with_capacity(left.len() / 2);
+    for &((a, b), t) in left.iter().filter(|((a, b), _)| a < b) {
+        let opposite = left_of(b, a)?;
+        if !(delaunay(t, opposite, a, b) && delaunay(opposite, t, b, a)) {
+            return Err(WorldgenError::DegenerateMesh(
+                "the triangulation is not Delaunay",
+            ));
+        }
+        edges.push([a, b, t, opposite]);
+    }
+    Ok(Mesh {
+        points,
+        corners,
+        polygons,
+        edges,
+    })
+}
+
 /// Geodesic distance between two unit vectors, accurate for close points.
 pub(super) fn arc(a: DVec3, b: DVec3) -> f64 {
     libm::atan2(a.cross(b).length(), a.dot(b))

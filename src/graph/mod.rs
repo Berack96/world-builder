@@ -5,6 +5,7 @@ mod dual;
 mod flat;
 mod goldberg;
 mod icosphere;
+mod quad;
 
 use bergraph::graph_edges::{AdjCsr, GraphEdgeStorage};
 use bergraph::graph_view::GraphView;
@@ -213,6 +214,23 @@ impl WorldGraph {
         let sqrt_3 = 3f64.sqrt();
         let (max_cells, jitter) = match tessellation {
             Tessellation::GoldbergSphere { max_cells, jitter } => (max_cells, jitter),
+            Tessellation::QuadSphere { max_cells } => {
+                if max_cells < 6 {
+                    return Err(WorldgenError::InvalidParameter {
+                        name: "max_cells",
+                        reason: "a QuadSphere has at least 6 cells",
+                    });
+                }
+                let side = (max_cells / 6).isqrt() as u128;
+                // Four half-edges per cell must fit the u32 edge ids.
+                if 6 * side * side * 4 > u128::from(u32::MAX) {
+                    return Err(WorldgenError::InvalidParameter {
+                        name: "max_cells",
+                        reason: "too many cells for u32 edge ids",
+                    });
+                }
+                return Self::from_sphere(tessellation, quad::generate(side as u32));
+            }
             Tessellation::PlanarHex {
                 max_cells,
                 aspect_ratio,
@@ -315,38 +333,28 @@ impl WorldGraph {
         let lloyd_iterations = lloyd_iterations.unwrap_or(u32::from(jitter > 0.0));
         let (points, triangles) =
             goldberg::generate(frequency as u32, f64::from(jitter), seed, lloyd_iterations);
-        Self::from_sphere(tessellation, &points, &triangles)
+        Self::from_sphere(tessellation, dual::voronoi(points, &triangles)?)
     }
 
-    /// Graph of the Voronoi dual of a spherical Delaunay triangulation with counterclockwise
-    /// triangles.
-    fn from_sphere(
-        tessellation: Tessellation,
-        points: &[DVec3],
-        triangles: &[[u32; 3]],
-    ) -> Result<Self, WorldgenError> {
-        let centers = dual::circumcenters(points, triangles);
-        let polygons = dual::polygons(points, triangles, &centers);
-
-        // Triangle on the left of each half-edge, looked up by binary search.
-        let mut left: Vec<((u32, u32), u32)> = triangles
+    /// Graph of a spherical mesh.
+    fn from_sphere(tessellation: Tessellation, mesh: dual::Mesh) -> Result<Self, WorldgenError> {
+        let dual::Mesh {
+            points,
+            corners: centers,
+            polygons,
+            edges: mesh_edges,
+        } = mesh;
+        let edges: Vec<_> = mesh_edges
             .iter()
-            .enumerate()
-            .flat_map(|(t, tri)| (0..3).map(move |k| ((tri[k], tri[(k + 1) % 3]), t as u32)))
+            .map(|e| {
+                (
+                    VertexId::new(e[0] as usize),
+                    VertexId::new(e[1] as usize),
+                    (),
+                )
+            })
             .collect();
-        left.sort_unstable();
-        let left_of = |a: u32, b: u32| {
-            left.binary_search_by_key(&(a, b), |&(edge, _)| edge)
-                .map(|i| left[i].1 as usize)
-                .map_err(|_| WorldgenError::DegenerateMesh("an edge borders one triangle only"))
-        };
-
-        let edges: Vec<_> = left
-            .iter()
-            .filter(|((a, b), _)| a < b)
-            .map(|&((a, b), _)| (VertexId::new(a as usize), VertexId::new(b as usize), ()))
-            .collect();
-        let (topology, _) = GraphBuilder::new()
+        let (topology, ids) = GraphBuilder::new()
             .with_vertices(vec![(); points.len()])
             .build_csr_undirected::<u32>(&edges)
             .map_err(|_| WorldgenError::InvalidParameter {
@@ -358,26 +366,17 @@ impl WorldGraph {
         let mut edge_distance = vec![0.0; half_edges];
         let mut edge_shared_length = vec![0.0; half_edges];
         let mut edge_direction = vec![Vec3::ZERO; half_edges];
-        for (i, &p) in points.iter().enumerate() {
-            for edge in topology.edges().of(VertexId::new(i)) {
-                let (a, b) = (i as u32, edge.to.id() as u32);
-                let q = points[b as usize];
-                let chord = q - p;
-                let (t, opposite) = (left_of(a, b)?, left_of(b, a)?);
-                // Delaunay: the far vertex of the opposite triangle lies outside the circumcircle.
-                let far = triangles[opposite]
-                    .into_iter()
-                    .find(|&v| v != a && v != b)
-                    .unwrap_or(a);
-                if centers[t].dot(points[far as usize]) > centers[t].dot(p) + 1e-12 {
-                    return Err(WorldgenError::DegenerateMesh(
-                        "the triangulation is not Delaunay",
-                    ));
-                }
-                let e = edge.key.id();
-                edge_distance[e] = dual::arc(p, q) as f32;
-                edge_shared_length[e] = dual::arc(centers[t], centers[opposite]) as f32;
-                edge_direction[e] = (chord - p * p.dot(chord)).normalize().as_vec3();
+        let csr = topology.edges();
+        for (&[a, b, x, y], &id) in mesh_edges.iter().zip(&ids) {
+            let (p, q) = (points[a as usize], points[b as usize]);
+            let distance = dual::arc(p, q) as f32;
+            let side = dual::arc(centers[x as usize], centers[y as usize]) as f32;
+            let twin = csr.twin(id).expect("the graph is undirected");
+            for (e, from, to) in [(id.id(), p, q), (twin.id(), q, p)] {
+                let chord = to - from;
+                edge_distance[e] = distance;
+                edge_shared_length[e] = side;
+                edge_direction[e] = (chord - from * from.dot(chord)).normalize().as_vec3();
             }
         }
 
@@ -385,7 +384,7 @@ impl WorldGraph {
         let mut cell_tangent_east = Vec::with_capacity(points.len());
         let mut cell_tangent_north = Vec::with_capacity(points.len());
         let mut cell_polygon_offsets = Vec::with_capacity(points.len() + 1);
-        let mut cell_polygon_vertices = Vec::with_capacity(triangles.len() * 3);
+        let mut cell_polygon_vertices = Vec::with_capacity(half_edges);
         cell_polygon_offsets.push(0);
         for (&p, polygon) in points.iter().zip(&polygons) {
             let n = polygon.len();

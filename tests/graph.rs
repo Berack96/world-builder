@@ -23,6 +23,17 @@ fn graphs() -> Vec<WorldGraph> {
     ]
 }
 
+fn quad(max_cells: usize) -> WorldGraph {
+    WorldGraph::new(Tessellation::QuadSphere { max_cells }, 0, None).unwrap()
+}
+
+/// Every spherical topology.
+fn spheres() -> Vec<WorldGraph> {
+    let mut graphs = graphs();
+    graphs.extend([quad(6), quad(24), quad(1000), quad(5000)]);
+    graphs
+}
+
 #[test]
 fn cell_count_is_the_largest_goldberg_number_within_max_cells() {
     assert_eq!(goldberg(12, 0.0, 0).cell_count(), 12);
@@ -60,7 +71,7 @@ fn a_pentagon_sits_on_the_north_pole() {
 
 #[test]
 fn twins_are_an_involution_between_the_same_cells() {
-    for graph in graphs() {
+    for graph in spheres() {
         let csr = graph.topology().edges();
         for edge in csr.all() {
             let twin = csr.twin(edge.key).unwrap();
@@ -76,7 +87,7 @@ fn twins_are_an_involution_between_the_same_cells() {
 
 #[test]
 fn euler_characteristic_is_two_and_areas_cover_the_sphere() {
-    for graph in graphs() {
+    for graph in spheres() {
         let vertices = graph.dual_vertices().len() as i64;
         let edges = graph.edge_distance().len() as i64 / 2;
         let faces = graph.cell_count() as i64;
@@ -88,7 +99,7 @@ fn euler_characteristic_is_two_and_areas_cover_the_sphere() {
 
 #[test]
 fn tangent_bases_and_edge_directions_are_orthonormal() {
-    for graph in graphs() {
+    for graph in spheres() {
         for i in 0..graph.cell_count() as usize {
             let (n, e, north) = (
                 graph.cell_normal()[i],
@@ -113,7 +124,7 @@ fn tangent_bases_and_edge_directions_are_orthonormal() {
 
 #[test]
 fn polygons_are_counterclockwise_around_the_normal() {
-    for graph in graphs() {
+    for graph in spheres() {
         for i in 0..graph.cell_count() {
             let corners: Vec<_> = graph
                 .cell_polygon(CellId(i))
@@ -130,6 +141,26 @@ fn polygons_are_counterclockwise_around_the_normal() {
                 assert!((b - a).cross(c - b).dot(n) > 0.0);
             }
         }
+    }
+}
+
+#[test]
+fn quad_sphere_has_quadrilaterals_and_eight_corners_of_valence_three() {
+    for (max_cells, side) in [(6, 1), (53, 2), (1000, 12), (5000, 28)] {
+        let graph = quad(max_cells);
+        assert_eq!(graph.cell_count() as usize, 6 * side * side);
+        for i in 0..graph.cell_count() {
+            assert_eq!(graph.neighbors(CellId(i)).count(), 4);
+            assert_eq!(graph.cell_polygon(CellId(i)).len(), 4);
+        }
+        let mut valence = vec![0; graph.dual_vertices().len()];
+        for i in 0..graph.cell_count() {
+            for &v in graph.cell_polygon(CellId(i)) {
+                valence[v as usize] += 1;
+            }
+        }
+        assert_eq!(valence.iter().filter(|&&k| k == 3).count(), 8);
+        assert!(valence.iter().all(|&k| k == 3 || k == 4));
     }
 }
 
@@ -179,13 +210,15 @@ fn invalid_parameters_are_rejected() {
             ..
         }
     ));
-    assert!(matches!(
-        new(Tessellation::QuadSphere { max_cells: 100 }),
-        WorldgenError::InvalidParameter {
-            name: "tessellation",
-            ..
-        }
-    ));
+    for max_cells in [5, usize::MAX] {
+        assert!(matches!(
+            new(Tessellation::QuadSphere { max_cells }),
+            WorldgenError::InvalidParameter {
+                name: "max_cells",
+                ..
+            }
+        ));
+    }
 }
 
 #[test]
