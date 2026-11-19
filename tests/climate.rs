@@ -21,7 +21,8 @@ fn world(seed: u64, config: &ClimateConfig) -> (WorldGraph, ElevationLayer, Clim
 
 #[test]
 fn insolation_falls_towards_the_poles_and_seasons_grow() {
-    let (graph, _, climate) = world(1, &ClimateConfig::default());
+    let undamped = with(|c: &mut ClimateConfig| c.ocean_seasonal_damping = 0.0);
+    let (graph, _, climate) = world(1, &undamped);
     let latitude = graph.cell_latitude();
     let insolation = climate.cell_insolation();
     let range = climate.cell_seasonal_range();
@@ -50,6 +51,25 @@ fn winds_are_unit_tangent_and_trades_blow_west_over_the_ocean() {
         }
         if elevation.cell_is_ocean()[i] && (0.4..0.55).contains(&latitude.abs()) {
             assert!(wind.dot(graph.cell_tangent_east()[i]) > 0.0);
+        }
+    }
+}
+
+#[test]
+fn the_sea_damps_the_seasons() {
+    let undamped = with(|c: &mut ClimateConfig| c.ocean_seasonal_damping = 0.0);
+    let (_, elevation, free) = world(1, &undamped);
+    let (_, _, damped) = world(1, &ClimateConfig::default());
+    let ocean = elevation.cell_is_ocean();
+    for (i, (&d, &f)) in damped
+        .cell_seasonal_range()
+        .iter()
+        .zip(free.cell_seasonal_range())
+        .enumerate()
+    {
+        assert!(d <= f);
+        if ocean[i] {
+            assert!((d - 0.5 * f).abs() <= 1e-4 * f.max(1.0));
         }
     }
 }
@@ -211,6 +231,7 @@ fn invalid_config_is_rejected() {
         with(|c: &mut ClimateConfig| c.temperature_pole = f32::NAN),
         with(|c: &mut ClimateConfig| c.wind_terrain_deflection = f32::INFINITY),
         with(|c: &mut ClimateConfig| c.coastal_current_strength = 1.5),
+        with(|c: &mut ClimateConfig| c.ocean_seasonal_damping = -0.1),
         with(|c: &mut ClimateConfig| c.thermal_wind_strength = f32::NAN),
         with(|c: &mut ClimateConfig| c.evaporation_rate = -1.0),
         with(|c: &mut ClimateConfig| c.rain_distance = 0.0),

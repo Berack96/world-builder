@@ -40,6 +40,9 @@ pub struct ClimateConfig {
     /// Seasonal temperature swing per unit of seasonal insolation swing, as a fraction of the
     /// equator-to-pole range.
     pub seasonal_amplitude: f32,
+    /// Share of the seasonal swing removed over open sea, and over land in proportion to the
+    /// marine air reaching it, in `[0, 1]`.
+    pub ocean_seasonal_damping: f32,
     /// Latitude of the boundary between the trade winds and the westerlies.
     pub trade_wind_boundary: f32,
     /// Latitude of the boundary between the westerlies and the polar easterlies.
@@ -75,6 +78,7 @@ impl Default for ClimateConfig {
             temperature_equator: 28.0,
             temperature_pole: -30.0,
             seasonal_amplitude: 0.25,
+            ocean_seasonal_damping: 0.5,
             trade_wind_boundary: FRAC_PI_6,
             polar_wind_boundary: FRAC_PI_3,
             wind_terrain_deflection: 0.5,
@@ -117,6 +121,7 @@ impl ClimateConfig {
         let fractions = [
             ("temperature_noise", self.temperature_noise),
             ("coastal_current_strength", self.coastal_current_strength),
+            ("ocean_seasonal_damping", self.ocean_seasonal_damping),
         ];
         for (name, value) in fractions {
             if !(0.0..=1.0).contains(&value) {
@@ -194,14 +199,6 @@ impl ClimateLayer {
             .iter()
             .map(|&l| season::mean_insolation(f64::from(l), tilt) as f32)
             .collect();
-        let cell_seasonal_range = latitude
-            .iter()
-            .map(|&l| {
-                config.seasonal_amplitude
-                    * range.abs()
-                    * season::seasonal_swing(f64::from(l), tilt) as f32
-            })
-            .collect();
         let land_height: Vec<f32> = elevation
             .cell_elevation()
             .iter()
@@ -214,7 +211,7 @@ impl ClimateLayer {
         // The land-sea contrast needs a first temperature field, from the winds without it.
         let prevailing = wind::winds(graph, config, &latitude, &land_height);
         let first_current = current::currents(graph, &latitude, &prevailing, is_ocean);
-        let first = temperature::temperatures(
+        let (first, _) = temperature::temperatures(
             graph,
             config,
             &sea_level,
@@ -228,7 +225,7 @@ impl ClimateLayer {
         let cell_wind = wind::thermal(graph, config, &prevailing, &anomaly);
 
         let cell_current = current::currents(graph, &latitude, &cell_wind, is_ocean);
-        let cell_temperature = temperature::temperatures(
+        let (cell_temperature, marine) = temperature::temperatures(
             graph,
             config,
             &sea_level,
@@ -236,6 +233,14 @@ impl ClimateLayer {
             is_ocean,
             (&cell_wind, &cell_current),
         )?;
+        let cell_seasonal_range = (0..latitude.len())
+            .map(|i| {
+                config.seasonal_amplitude
+                    * range.abs()
+                    * season::seasonal_swing(f64::from(latitude[i]), tilt) as f32
+                    * (1.0 - config.ocean_seasonal_damping * marine[i])
+            })
+            .collect();
         let moisture = humidity::moisture(
             graph,
             config,

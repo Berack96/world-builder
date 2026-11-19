@@ -27,7 +27,7 @@ pub(super) fn sea_level(
         .collect()
 }
 
-/// Temperature of each cell, in °C.
+/// Temperature of each cell, in °C, and the share of marine air over it, in `[0, 1]`.
 pub(super) fn temperatures(
     graph: &WorldGraph,
     config: &ClimateConfig,
@@ -35,7 +35,7 @@ pub(super) fn temperatures(
     land_height: &[f32],
     is_ocean: &[bool],
     (wind, current): (&[Vec3], &[Vec3]),
-) -> Result<Vec<f32>, WorldgenError> {
+) -> Result<(Vec<f32>, Vec<f32>), WorldgenError> {
     let areas = graph.cell_area();
 
     // Temperature is carried, not accumulated: each cell mixes the water or air flowing in
@@ -63,7 +63,7 @@ pub(super) fn temperatures(
     let marine = marine_air(&|_| 1.0)?;
     let marine_heat = marine_air(&|i| water[i])?;
 
-    Ok((0..sea_level.len())
+    let temperature = (0..sea_level.len())
         .map(|i| {
             if is_ocean[i] {
                 return water[i];
@@ -72,5 +72,6 @@ pub(super) fn temperatures(
                 + config.coastal_current_strength * (marine_heat[i] - marine[i] * sea_level[i]);
             moderated - config.elevation_lapse * land_height[i]
         })
-        .collect())
+        .collect();
+    Ok((temperature, marine))
 }
