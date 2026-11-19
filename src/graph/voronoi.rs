@@ -138,7 +138,7 @@ fn poisson(half: DVec2, period: DVec2, radius: f64, seed: u64) -> (Vec<DVec2>, V
     let border = points.len();
 
     // Inner points keep the height of an equilateral triangle from the open borders.
-    let inner = half - open * radius * (0.75f64).sqrt();
+    let inner = half - open * radius * libm::sqrt(0.75);
     let inside = |p: DVec2| p.x.abs() <= inner.x && p.y.abs() <= inner.y;
     // Grid of cells at most radius / sqrt(2) wide, each holding at most one inner point.
     let cells = (2.0 * half * core::f64::consts::SQRT_2 / radius)

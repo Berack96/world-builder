@@ -244,16 +244,16 @@ fn invalid_parameters_are_rejected() {
             ..
         }
     ));
-    for max_cells in [5, usize::MAX] {
+    for max_cells in [11, usize::MAX] {
         assert!(matches!(
-            new(Tessellation::VoronoiSphere {
-                max_cells: max_cells.saturating_mul(2)
-            }),
+            new(Tessellation::VoronoiSphere { max_cells }),
             WorldgenError::InvalidParameter {
                 name: "max_cells",
                 ..
             }
         ));
+    }
+    for max_cells in [5, usize::MAX] {
         assert!(matches!(
             new(Tessellation::QuadSphere { max_cells }),
             WorldgenError::InvalidParameter {

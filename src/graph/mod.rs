@@ -38,7 +38,7 @@ pub enum Tessellation {
         /// Perturbation of the generators, as a fraction of the mean cell distance.
         jitter: f32,
     },
-    /// Projected/relaxed spherical cube: quadrilateral cells + 8 vertices of valence 3.
+    /// Equi-angular projected spherical cube: quadrilateral cells + 8 vertices of valence 3.
     QuadSphere {
         /// Upper bound on the number of cells.
         max_cells: usize,
@@ -183,15 +183,15 @@ impl TryFrom<WorldGraphData> for WorldGraph {
 impl WorldGraph {
     /// Builds the graph of `tessellation`; `lloyd_iterations` overrides the default number of
     /// Lloyd relaxation iterations (0 for regular grids, 1 for jittered ones, 3 for Voronoi
-    /// ones), each one a pass over every cell.
+    /// ones), each one a pass over every cell; `QuadSphere` and `PlanarSquare` are never relaxed.
     ///
     /// Above [`DEFAULT_JITTER`] triangles can flip, more likely the more cells there are, and
     /// the build then fails with [`WorldgenError::DegenerateMesh`] for some seeds.
     ///
     /// # Errors
     ///
-    /// [`WorldgenError::InvalidParameter`] for out-of-range parameters or a tessellation not
-    /// implemented yet, [`WorldgenError::DegenerateMesh`] if the mesh breaks its invariants.
+    /// [`WorldgenError::InvalidParameter`] for out-of-range parameters,
+    /// [`WorldgenError::DegenerateMesh`] if the mesh breaks its invariants.
     pub fn new(
         tessellation: Tessellation,
         seed: u64,
@@ -208,7 +208,7 @@ impl WorldGraph {
             if max_cells < 12 {
                 return Err(WorldgenError::InvalidParameter {
                     name: "max_cells",
-                    reason: "a Voronoi tessellation has at least 12 cells",
+                    reason: "too few cells for a Voronoi tessellation",
                 });
             }
             // About six half-edges per cell must fit the u32 edge ids.
