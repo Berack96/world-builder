@@ -4,7 +4,7 @@
 
 use glam::Vec3;
 
-use super::{ClimateConfig, advect};
+use super::{ClimateConfig, Transport};
 use crate::{CellId, WorldGraph, WorldgenError};
 
 /// Gamma and floor of the moisture capacity curve over the normalized temperature, as in
@@ -22,7 +22,7 @@ pub(super) struct Moisture {
 /// Steady moisture cycle. Ocean cells exchange moisture with the air towards its capacity;
 /// over land the air only loses it, by rain over `rain_distance`, by orographic rain where the
 /// wind climbs and by condensation above capacity. Evaporation on land is the potential
-/// evaporation of open water there.
+/// evaporation of open water there. `transport` carries the air along `wind`.
 pub(super) fn moisture(
     graph: &WorldGraph,
     config: &ClimateConfig,
@@ -30,6 +30,7 @@ pub(super) fn moisture(
     land_height: &[f32],
     is_ocean: &[bool],
     wind: &[Vec3],
+    transport: &Transport,
 ) -> Result<Moisture, WorldgenError> {
     let (low, high) = temperature
         .iter()
@@ -66,7 +67,7 @@ pub(super) fn moisture(
         })
         .collect();
     let exchange = config.evaporation_rate;
-    let humidity = advect(graph, wind, |i, inflow, _, outflow| {
+    let humidity = transport.advect(graph, |i, inflow, _, outflow| {
         let sink = outflow + areas[i] * rain[i];
         let free = inflow / sink;
         if is_ocean[i] || free > capacity[i] {

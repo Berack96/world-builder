@@ -7,6 +7,8 @@ mod season;
 mod temperature;
 mod wind;
 
+use std::cmp::Reverse;
+use std::collections::BinaryHeap;
 use std::f32::consts::{FRAC_PI_2, FRAC_PI_3, FRAC_PI_6};
 
 use bergraph::graph_view::GraphView;
@@ -16,11 +18,9 @@ use rand_pcg::Pcg64;
 use serde::{Deserialize, Serialize};
 
 use crate::tectonics::MAX_PARAMETER;
-use crate::{CellId, ElevationLayer, WorldGraph, WorldgenError, seed};
+use crate::{CellId, EdgeId, ElevationLayer, WorldGraph, WorldgenError, seed};
 
-/// Bound of the sweeps of [`advect`].
-// shortcut: Gauss-Seidel in cell order needs about one sweep per cell crossed upstream; switch to
-// an upwind ordering if benchmarks show it slow on large graphs.
+/// Bound of the updates of [`Transport::advect`], in multiples of the cell count.
 const MAX_SWEEPS: usize = 10_000;
 
 /// Upper bound of the distances: longer ones barely decay and the sweeps would not converge.
@@ -219,7 +219,10 @@ impl ClimateLayer {
                 &sea_level,
                 &land_height,
                 is_ocean,
-                (&prevailing, &first_current),
+                (
+                    &Transport::new(graph, &prevailing),
+                    &Transport::new(graph, &first_current),
+                ),
             )?;
             let anomaly: Vec<f32> = (0..first.len())
                 .map(|i| first[i] + config.elevation_lapse * land_height[i] - sea_level[i])
@@ -230,13 +233,14 @@ impl ClimateLayer {
         };
 
         let cell_current = current::currents(graph, &latitude, &cell_wind, is_ocean);
+        let air = Transport::new(graph, &cell_wind);
         let (cell_temperature, marine) = temperature::temperatures(
             graph,
             config,
             &sea_level,
             &land_height,
             is_ocean,
-            (&cell_wind, &cell_current),
+            (&air, &Transport::new(graph, &cell_current)),
         )?;
         let cell_seasonal_range = (0..latitude.len())
             .map(|i| {
@@ -253,6 +257,7 @@ impl ClimateLayer {
             &land_height,
             is_ocean,
             &cell_wind,
+            &air,
         )?;
         Ok(Self {
             cell_insolation,
@@ -310,50 +315,179 @@ impl ClimateLayer {
     }
 }
 
-/// Steady state of a field carried by `velocity`, with upwind finite volumes: the flux from `i`
-/// to `j` is `l_ij * max(0, v_i · û_ij)`. `update(i, inflow, incoming, outgoing)` returns the
-/// value of cell `i` from the carried inflow `sum_j q_j F_ji` and the total fluxes in and out
-/// of it; it must include a positive sink for the sweeps to converge.
-///
-/// # Errors
-///
-/// [`WorldgenError::NotConverged`] if the field has not settled after [`MAX_SWEEPS`] sweeps.
-fn advect(
-    graph: &WorldGraph,
-    velocity: &[Vec3],
-    mut update: impl FnMut(usize, f32, f32, f32) -> f32,
-) -> Result<Vec<f32>, WorldgenError> {
-    let edges = graph.topology().edges();
+/// Upwind finite volume transport by a velocity field: the flux from `i` to `j` is
+/// `l_ij * max(0, v_i · û_ij)`. Built once per field, it serves every quantity the field carries.
+pub(super) struct Transport {
+    flux: Vec<f32>,
+    /// Flux entering each cell through each of its half-edges.
+    influx: Vec<f32>,
+    incoming: Vec<f32>,
+    outflow: Vec<f32>,
+    /// Cells in upwind order, and the position of each cell in it.
+    order: Vec<usize>,
+    rank: Vec<u32>,
+}
+
+impl Transport {
+    pub(super) fn new(graph: &WorldGraph, velocity: &[Vec3]) -> Self {
+        let edges = graph.topology().edges();
+        let cell_count = graph.cell_count() as usize;
+        let mut flux = vec![0.0f32; graph.edge_distance().len()];
+        let mut outflow = vec![0.0f32; cell_count];
+        for (i, out) in outflow.iter_mut().enumerate() {
+            for (edge, _) in graph.neighbors(CellId(i as u32)) {
+                let f = graph.edge_shared_length()[edge.id()]
+                    * velocity[i].dot(graph.edge_direction()[edge.id()]).max(0.0);
+                flux[edge.id()] = f;
+                *out += f;
+            }
+        }
+        let mut influx = vec![0.0f32; flux.len()];
+        let mut incoming = vec![0.0f32; cell_count];
+        for (i, total) in incoming.iter_mut().enumerate() {
+            for (edge, _) in graph.neighbors(CellId(i as u32)) {
+                let f = flux[edges.twin(edge).expect("the graph is undirected").id()];
+                influx[edge.id()] = f;
+                *total += f;
+            }
+        }
+        let order = upwind_order(graph, &flux);
+        let mut rank = vec![0u32; cell_count];
+        for (r, &i) in order.iter().enumerate() {
+            rank[i] = r as u32;
+        }
+        Self {
+            flux,
+            influx,
+            incoming,
+            outflow,
+            order,
+            rank,
+        }
+    }
+
+    /// Steady state of a carried field. `update(i, inflow, incoming, outgoing)` returns the value
+    /// of cell `i` from the carried inflow `sum_j q_j F_ji` and the total fluxes in and out of it;
+    /// it must include a positive sink for the sweeps to converge.
+    ///
+    /// # Errors
+    ///
+    /// [`WorldgenError::NotConverged`] if the field has not settled after [`MAX_SWEEPS`] updates
+    /// per cell.
+    pub(super) fn advect(
+        &self,
+        graph: &WorldGraph,
+        mut update: impl FnMut(usize, f32, f32, f32) -> f32,
+    ) -> Result<Vec<f32>, WorldgenError> {
+        // Gauss-Seidel sweeps in upwind order over the active cells only: a cell is recomputed
+        // after an upstream cell changed, in this sweep if it comes later, in the next otherwise.
+        // The slow modes (winds and currents looping around the planet) involve few cells.
+        let cell_count = self.order.len();
+        let mut active = vec![true; cell_count];
+        let mut next_active = vec![false; cell_count];
+        let mut value = vec![0.0f32; cell_count];
+        let mut budget = MAX_SWEEPS * cell_count;
+        let mut pending = cell_count;
+        while pending > 0 {
+            pending = 0;
+            for r in 0..cell_count {
+                if !active[r] {
+                    continue;
+                }
+                active[r] = false;
+                if budget == 0 {
+                    return Err(WorldgenError::NotConverged("climate advection"));
+                }
+                budget -= 1;
+                let i = self.order[r];
+                let mut inflow = 0.0;
+                for (edge, j) in graph.neighbors(CellId(i as u32)) {
+                    inflow += value[j.0 as usize] * self.influx[edge.id()];
+                }
+                let next = update(i, inflow, self.incoming[i], self.outflow[i]);
+                let changed = (next - value[i]).abs() > 1e-5 * (1.0 + next.abs());
+                value[i] = next;
+                if !changed {
+                    continue;
+                }
+                for (edge, j) in graph.neighbors(CellId(i as u32)) {
+                    let rj = self.rank[j.0 as usize] as usize;
+                    if self.flux[edge.id()] > 0.0 {
+                        if rj > r {
+                            active[rj] = true;
+                        } else if !next_active[rj] {
+                            next_active[rj] = true;
+                            pending += 1;
+                        }
+                    }
+                }
+            }
+            std::mem::swap(&mut active, &mut next_active);
+        }
+        Ok(value)
+    }
+}
+
+/// Cells ordered so that each comes after the cells whose net flux flows into it; a cycle is
+/// broken at the reached cell with the fewest upstream cells left, so the order keeps following
+/// the flow and a Gauss-Seidel sweep carries values along whole streamlines.
+fn upwind_order(graph: &WorldGraph, flux: &[f32]) -> Vec<usize> {
     let cell_count = graph.cell_count() as usize;
-    let mut flux = vec![0.0f32; graph.edge_distance().len()];
-    let mut outflow = vec![0.0f32; cell_count];
-    for (i, out) in outflow.iter_mut().enumerate() {
-        for (edge, _) in graph.neighbors(CellId(i as u32)) {
-            let f = graph.edge_shared_length()[edge.id()]
-                * velocity[i].dot(graph.edge_direction()[edge.id()]).max(0.0);
-            flux[edge.id()] = f;
-            *out += f;
+    let edges = graph.topology().edges();
+    // Only the net flux of each side orders the cells: where the wind runs along a side both
+    // half-edges carry a little, which would tie every such pair into a cycle.
+    let downwind = |edge: EdgeId| {
+        let twin = edges.twin(edge).expect("the graph is undirected");
+        flux[edge.id()] > flux[twin.id()]
+    };
+    let mut pending = vec![0u32; cell_count];
+    for i in 0..cell_count {
+        for (edge, j) in graph.neighbors(CellId(i as u32)) {
+            if downwind(edge) {
+                pending[j.0 as usize] += 1;
+            }
         }
     }
-    let mut value = vec![0.0f32; cell_count];
-    for _ in 0..MAX_SWEEPS {
-        let mut converged = true;
-        for i in 0..cell_count {
-            let (mut inflow, mut incoming) = (0.0, 0.0);
+    let mut ready: Vec<usize> = (0..cell_count).filter(|&i| pending[i] == 0).collect();
+    let mut done = vec![false; cell_count];
+    let mut order = Vec::with_capacity(cell_count);
+    // Cells with some upstream neighbor done, by fewest upstream neighbors left, then by id.
+    let mut frontier = BinaryHeap::new();
+    let mut next = 0;
+    loop {
+        while let Some(i) = ready.pop() {
+            if done[i] {
+                continue;
+            }
+            done[i] = true;
+            order.push(i);
             for (edge, j) in graph.neighbors(CellId(i as u32)) {
-                let twin = edges.twin(edge).expect("the graph is undirected");
-                inflow += value[j.0 as usize] * flux[twin.id()];
-                incoming += flux[twin.id()];
+                let j = j.0 as usize;
+                if downwind(edge) && !done[j] {
+                    pending[j] -= 1;
+                    if pending[j] == 0 {
+                        ready.push(j);
+                    } else {
+                        frontier.push(Reverse((pending[j], j)));
+                    }
+                }
             }
-            let next = update(i, inflow, incoming, outflow[i]);
-            if (next - value[i]).abs() > 1e-5 * (1.0 + next.abs()) {
-                converged = false;
+        }
+        while let Some(Reverse((left, j))) = frontier.pop() {
+            if !done[j] && left == pending[j] {
+                ready.push(j);
+                break;
             }
-            value[i] = next;
         }
-        if converged {
-            return Ok(value);
+        if !ready.is_empty() {
+            continue;
         }
+        while next < cell_count && done[next] {
+            next += 1;
+        }
+        if next == cell_count {
+            return order;
+        }
+        ready.push(next);
     }
-    Err(WorldgenError::NotConverged("climate advection"))
 }

@@ -1,10 +1,9 @@
 //! Temperature: latitude and noise at sea level, sea surface carried by the currents, coasts
 //! moderated by the marine air the wind brings inland, lapse rate on land.
 
-use glam::Vec3;
 use noise::{Fbm, NoiseFn, OpenSimplex};
 
-use super::{ClimateConfig, advect};
+use super::{ClimateConfig, Transport};
 use crate::{WorldGraph, WorldgenError};
 
 /// Sea-level temperature of each cell from its latitude plus fractal noise, in °C.
@@ -34,14 +33,14 @@ pub(super) fn temperatures(
     sea_level: &[f32],
     land_height: &[f32],
     is_ocean: &[bool],
-    (wind, current): (&[Vec3], &[Vec3]),
+    (wind, current): (&Transport, &Transport),
 ) -> Result<(Vec<f32>, Vec<f32>), WorldgenError> {
     let areas = graph.cell_area();
 
     // Temperature is carried, not accumulated: each cell mixes the water or air flowing in
     // with the local value, whatever the divergence of the flow.
     let mixing = 1.0 / config.current_mixing_distance;
-    let water = advect(graph, current, |i, inflow, incoming, _| {
+    let water = current.advect(graph, |i, inflow, incoming, _| {
         if !is_ocean[i] {
             return sea_level[i];
         }
@@ -52,7 +51,7 @@ pub(super) fn temperatures(
     // Share of marine air over each cell and the sea temperature it carries.
     let decay = 1.0 / config.rain_distance;
     let marine_air = |source: &dyn Fn(usize) -> f32| {
-        advect(graph, wind, |i, inflow, incoming, _| {
+        wind.advect(graph, |i, inflow, incoming, _| {
             if is_ocean[i] {
                 source(i)
             } else {
