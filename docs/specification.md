@@ -302,9 +302,9 @@ Phases 1-5 build the whole pipeline on `GoldbergSphere`, the topology CivGame al
 ### Phase 0: Crate Setup
 
 * [ ] Publish `bergraph` on crates.io (§7.4).
-* [ ] Create the crate with its dependencies (`bergraph` with its `serde` feature, `glam` with `serde`, `serde`, `delaunator`, `hexasphere`, `noise`, `rand_pcg`, `libm`, optional `rayon` behind the `parallel` feature) and the lint configuration.
-* [ ] Define `WorldgenConfig` with defaults and `WorldgenError`.
-* [ ] Add complete doc comments to the public modules and structs.
+* [x] Create the crate with its base dependencies (`bergraph` with its `serde` feature, `glam` with `serde` and `libm`, `serde`, `libm`) and the lint configuration; `rand_pcg`, `noise`, `delaunator` and the optional `rayon` behind the `parallel` feature come with the phase that first uses them.
+* [x] Define `WorldgenConfig` with defaults and `WorldgenError`.
+* [x] Add complete doc comments to the public modules and structs.
 
 ### Phase 1: Metric Graph (`WorldGraph`) and `GoldbergSphere`
 

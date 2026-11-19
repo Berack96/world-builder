@@ -1,0 +1,19 @@
+[package]
+name = "world-builder"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+repository = "https://github.com/Berack96/world-builder"
+description = "Deterministic planet generation on regular, jittered and Voronoi topologies"
+readme = "README.md"
+keywords = ["procedural", "worldgen", "planet", "voronoi", "terrain"]
+categories = ["game-development", "simulation"]
+
+[dependencies]
+bergraph = { git = "https://github.com/Berack96/bergraph", rev = "c754a8c", features = ["serde"] }
+glam = { version = "0.34", features = ["serde", "libm"] }
+libm = "0.2"
+serde = { version = "1.0", features = ["derive"] }
+
+[lints.rust]
+missing_docs = "warn"

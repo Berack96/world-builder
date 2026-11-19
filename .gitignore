@@ -9,3 +9,7 @@ Thumbs.db
 # Claude Code: personal settings and session worktrees
 .claude/settings.local.json
 .claude/worktrees/
+
+# Rust build output; a library does not pin its dependencies, so no Cargo.lock
+target/
+Cargo.lock
