@@ -163,7 +163,8 @@ impl ClimateLayer {
     /// # Errors
     ///
     /// [`WorldgenError::InvalidParameter`] if `config` is out of range or `elevation` was
-    /// generated on another graph.
+    /// generated on another graph, [`WorldgenError::NotConverged`] if the advection of
+    /// temperature or moisture does not settle.
     pub fn generate(
         graph: &WorldGraph,
         elevation: &ElevationLayer,
@@ -213,7 +214,7 @@ impl ClimateLayer {
             is_ocean,
             (&cell_wind, &cell_current),
             rng.next_u32(),
-        );
+        )?;
         let moisture = humidity::moisture(
             graph,
             config,
@@ -221,7 +222,7 @@ impl ClimateLayer {
             &land_height,
             is_ocean,
             &cell_wind,
-        );
+        )?;
         Ok(Self {
             cell_insolation,
             cell_seasonal_range,
@@ -282,11 +283,15 @@ impl ClimateLayer {
 /// to `j` is `l_ij * max(0, v_i · û_ij)`. `update(i, inflow, incoming, outgoing)` returns the
 /// value of cell `i` from the carried inflow `sum_j q_j F_ji` and the total fluxes in and out
 /// of it; it must include a positive sink for the sweeps to converge.
+///
+/// # Errors
+///
+/// [`WorldgenError::NotConverged`] if the field has not settled after [`MAX_SWEEPS`] sweeps.
 fn advect(
     graph: &WorldGraph,
     velocity: &[Vec3],
     mut update: impl FnMut(usize, f32, f32, f32) -> f32,
-) -> Vec<f32> {
+) -> Result<Vec<f32>, WorldgenError> {
     let edges = graph.topology().edges();
     let cell_count = graph.cell_count() as usize;
     let mut flux = vec![0.0f32; graph.edge_distance().len()];
@@ -316,8 +321,8 @@ fn advect(
             value[i] = next;
         }
         if converged {
-            break;
+            return Ok(value);
         }
     }
-    value
+    Err(WorldgenError::NotConverged("climate advection"))
 }

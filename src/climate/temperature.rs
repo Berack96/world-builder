@@ -5,7 +5,7 @@ use glam::Vec3;
 use noise::{Fbm, NoiseFn, OpenSimplex};
 
 use super::{ClimateConfig, advect};
-use crate::WorldGraph;
+use crate::{WorldGraph, WorldgenError};
 
 /// Temperature of each cell, in °C.
 pub(super) fn temperatures(
@@ -16,7 +16,7 @@ pub(super) fn temperatures(
     is_ocean: &[bool],
     (wind, current): (&[Vec3], &[Vec3]),
     noise_seed: u32,
-) -> Vec<f32> {
+) -> Result<Vec<f32>, WorldgenError> {
     let range = config.temperature_equator - config.temperature_pole;
     let noise = Fbm::<OpenSimplex>::new(noise_seed);
     let sea_level: Vec<f32> = latitude
@@ -39,7 +39,7 @@ pub(super) fn temperatures(
         }
         let local = areas[i] * mixing;
         (inflow + local * sea_level[i]) / (incoming + local)
-    });
+    })?;
 
     // Share of marine air over each cell and the sea temperature it carries.
     let decay = 1.0 / config.rain_distance;
@@ -52,10 +52,10 @@ pub(super) fn temperatures(
             }
         })
     };
-    let marine = marine_air(&|_| 1.0);
-    let marine_heat = marine_air(&|i| water[i]);
+    let marine = marine_air(&|_| 1.0)?;
+    let marine_heat = marine_air(&|i| water[i])?;
 
-    (0..sea_level.len())
+    Ok((0..sea_level.len())
         .map(|i| {
             if is_ocean[i] {
                 return water[i];
@@ -64,5 +64,5 @@ pub(super) fn temperatures(
                 + config.coastal_current_strength * (marine_heat[i] - marine[i] * sea_level[i]);
             moderated - config.elevation_lapse * land_height[i]
         })
-        .collect()
+        .collect())
 }

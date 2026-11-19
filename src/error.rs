@@ -13,6 +13,8 @@ pub enum WorldgenError {
     },
     /// The generated mesh breaks a geometric invariant, e.g. a non-positive area or side.
     DegenerateMesh(&'static str),
+    /// An iterative solver did not settle within its bound of iterations.
+    NotConverged(&'static str),
 }
 
 impl fmt::Display for WorldgenError {
@@ -20,6 +22,7 @@ impl fmt::Display for WorldgenError {
         match self {
             Self::InvalidParameter { name, reason } => write!(f, "invalid `{name}`: {reason}"),
             Self::DegenerateMesh(reason) => write!(f, "degenerate mesh: {reason}"),
+            Self::NotConverged(what) => write!(f, "{what} did not converge"),
         }
     }
 }

@@ -5,7 +5,7 @@
 use glam::Vec3;
 
 use super::{ClimateConfig, advect};
-use crate::{CellId, WorldGraph};
+use crate::{CellId, WorldGraph, WorldgenError};
 
 /// Gamma and floor of the moisture capacity curve over the normalized temperature, as in
 /// worldengine's precipitation.
@@ -30,7 +30,7 @@ pub(super) fn moisture(
     land_height: &[f32],
     is_ocean: &[bool],
     wind: &[Vec3],
-) -> Moisture {
+) -> Result<Moisture, WorldgenError> {
     let (low, high) = temperature
         .iter()
         .fold((f32::INFINITY, f32::NEG_INFINITY), |(lo, hi), &t| {
@@ -74,16 +74,16 @@ pub(super) fn moisture(
         } else {
             free
         }
-    });
+    })?;
     let precipitation = (0..humidity.len())
         .map(|i| rain[i] * humidity[i] + exchange * (humidity[i] - capacity[i]).max(0.0))
         .collect();
     let evaporation = (0..humidity.len())
         .map(|i| exchange * (capacity[i] - humidity[i]).max(0.0))
         .collect();
-    Moisture {
+    Ok(Moisture {
         humidity,
         precipitation,
         evaporation,
-    }
+    })
 }
