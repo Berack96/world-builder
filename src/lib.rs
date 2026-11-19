@@ -2,9 +2,15 @@
 //! topologies, independent of any rendering or game engine.
 
 mod config;
+mod elevation;
 mod error;
 mod graph;
+mod quantile;
+mod seed;
+mod tectonics;
 
 pub use config::WorldgenConfig;
+pub use elevation::{ElevationConfig, ElevationLayer};
 pub use error::WorldgenError;
 pub use graph::{CellId, DEFAULT_JITTER, EdgeId, Tessellation, WorldGraph};
+pub use tectonics::{BoundaryKind, Crust, TectonicsConfig, TectonicsLayer};

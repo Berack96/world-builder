@@ -196,16 +196,16 @@ To support both the `jitter > 0` presets and the `Voronoi*` topologies without d
 
 ### Stage 2: Plate Tectonics (`tectonics/`)
 
-* **Partitioning (`partition.rs`):** Deterministic selection of $P$ plate seeds and growth with a *multi-source Dijkstra* on `WorldGraph`, perturbing the edge cost $d_{ij}$ with coherent 3D/4D noise (sampled seamlessly on the torus/ring too) to produce natural jagged margins.
-* **Kinematics (`mod.rs`):** Assignment to each plate of a crust type (`Continental` vs `Oceanic`) and of a rigid motion:
+* **Crust and Partitioning (`partition.rs`):** The crust is per cell, not per plate, as in Viitanen's model: a fractal noise field, thresholded at the area quantile that leaves `continental_fraction` of the surface continental, gives the continents independently of the plates, so coastlines do not follow plate margins. Plates grow from $P$ random seeds with a multi-source Dijkstra whose edge cost is $d_{ij}$ perturbed by coherent noise (jagged margins) and divided by a random growth weight per plate (uneven sizes); since the cost depends on the growing plate, this Dijkstra is written here rather than taken from `bergraph`.
+* **Kinematics (`mod.rs`):** Assignment to each plate of a rigid motion, its general direction only (plates are not moved):
   * On spherical topologies: Euler axis $\vec{\omega}_p$ and angular velocity; local velocity $\vec{v}_i = \vec{\omega}_p \times \vec{p}_i$.
   * On planar/periodic topologies: 2D velocity vector $\vec{v}_p$ expressed in the tangent basis $(\vec{e}_{\text{east}}, \vec{e}_{\text{north}})$.
-* **Margins and Uplift (`boundaries.rs`, `uplift.rs`):** For every boundary edge between different plates, computation of the convergence $c_{ij} = (\vec{v}_i - \vec{v}_j) \cdot \hat{u}_{ij}$ (with $\hat{u}_{ij}$ from `edge_direction`) and of the tangential shear. Classification into convergent margins (oceanic-continental subduction, continental-continental orogeny, island arcs), divergent margins (mid-ocean ridges, continental rifts) and transform margins. Propagation of the stress into the plates with an exponential/Gaussian decay as a function of the geodesic distance from the margin.
+* **Margins and Uplift (`boundaries.rs`, `uplift.rs`):** Each pair of plates is classified once, from the relative velocity at the centroids of its margin cells on each side: convergent or divergent when the share of that velocity along the direction between the centroids exceeds `transform_threshold`, transform otherwise; its strength grows with the relative speed. Along the margin the landform depends on the crust of the two sides: continent against continent raises a wide collision range on both sides; oceanic against continental makes a trench on the oceanic side and a volcanic range inland on the continental side; oceanic against oceanic makes the side diving faster towards the margin subduct (trench) and the other raise an island arc; divergent oceanic crust raises a mid-ocean ridge, divergent continental crust sinks into a rift valley; transform margins add no relief. Each landform decays with the geodesic distance from its margin cells (Gaussian, or exponential for ridges), measured only inside the same plate, with widths and offsets in planet radii.
 
 ### Stage 3: Elevation Field and Oceans (`elevation/`)
 
-* **Field Composition (`field.rs`, `ocean.rs`, `detail.rs`):** Combination of the base crustal height, the tectonic uplift and multi-octave fractal noise (fBm / Ridged Multifractal) sampled in the continuous space of the topology.
-* **Sea Level and Quantization (`ocean.rs`, `quantize.rs`):** Sea level found as a quantile on the cumulative area $\sum A_i$, to match exactly the `ocean_ratio` parameter of `WorldgenConfig`. Optional quantization into discrete elevation bands (`quantize.rs`).
+* **Field Composition (`field.rs`):** Continental freeboard sloping over a shelf across the edge of the continental crust, plus the tectonic uplift, plus fBm noise damped where the uplift is strong; relaxation towards the neighbor mean weighted by $l_{ij} / d_{ij}$; extra high-frequency noise on the highest and lowest area fractions only.
+* **Sea Level and Normalization (`mod.rs`, `ocean.rs`):** Sea level found as a quantile on the cumulative area $\sum A_i$, to match exactly `ocean_ratio`; elevations normalized to $(0, 1]$ above it and $[-1, 0]$ below, clipping a small area fraction of outliers at each end. Cells below sea level are ocean when connected, below sea level, to oceanic crust; the others are inland depressions left to hydrology.
 
 ### Stage 4: Climate and Circulation (`climate/`)
 
@@ -269,7 +269,7 @@ When writing the Rust modules, strictly respect the following legal separation:
    * Inherently sequential steps (Priority-Flood, Dijkstra, topological sorts) stay single-threaded.
    * `HashMap`/`HashSet` are forbidden (use `BTreeMap`/`BTreeSet` or indexed `Vec`s), and so is mutating an RNG shared between threads (derive a deterministic sub-seed per cell or chunk by hashing the global `seed` and the `CellId`).
    * Float sorting uses `total_cmp` with `CellId` as tie-breaker, never `partial_cmp`.
-   * Randomness comes from `rand_pcg::Pcg64` seeded per stage from the global `seed`; random directions are sampled by rejection in the cube and normalized, not with `rand_distr`, whose samplers call `std` trigonometry. Noise uses `noise`'s OpenSimplex and fBm, which need only arithmetic, `floor` and `sqrt`.
+   * Randomness comes from `rand_pcg::Pcg64` seeded per stage from the global `seed`; random directions are sampled by rejection in the cube and normalized, not with `rand_distr`, whose samplers call `std` trigonometry. Noise uses `noise`'s OpenSimplex and fBm, which need only arithmetic, `floor` and integer powers.
 
 5. **Resolution-Independent Calibration (`max_cells`):**
    * All influence radii (width of mountain ranges, coastal moderation radius, minimum distances in the placement helpers) must be expressed as fractions of the planetary radius or multiples of the mean cell distance $\bar{d} = \frac{1}{|E|}\sum d_{ij}$, never as a fixed number of BFS steps.
@@ -289,7 +289,7 @@ When writing the Rust modules, strictly respect the following legal separation:
 2. **Rendering Data Included:** `WorldGraph` exposes the dual mesh (`dual_vertices` / `cell_polygon_vertices`, already ordered counterclockwise), so engine bindings (e.g. Godot through `gdext`) can build meshes without recomputing geometry. The bindings live in the consumer projects, not in this crate.
 3. **Game Logic Outside:** Resources, fauna, sites and spawn points are computed by the consumers with the placement helpers of Stage 7.
 4. **Graph Library (`bergraph`):** The adjacency of `WorldGraph` is a `bergraph::Graph` with `AdjCsr` storage, built once from the list of undirected edges, each given once, with `GraphBuilder::build_csr_undirected`, which creates both half-edges (stable counting sort: each cell keeps its neighbors in insertion order, which keeps the visits deterministic). `world-builder` uses its visits wherever they fit and implements the geophysical algorithms itself:
-   * **From `bergraph`:** `MultiSourceDijkstra` (plate partitioning, distance from a set of cells such as the coast, cells within a radius), `Dijkstra` (single path, or the tree of paths to every cell with `visit_all`), `PriorityFlood`, `Bridges` (lake arms), `ConnectedComponents` on filtered views (region segmentation), vertex and edge filters (e.g. land only, one plate only).
+   * **From `bergraph`:** `MultiSourceDijkstra` (landforms around plate margins, distance from a set of cells such as the coast, cells within a radius), `Dijkstra` (single path, or the tree of paths to every cell with `visit_all`), `PriorityFlood`, `Bridges` (lake arms), `ConnectedComponents` on filtered views (region segmentation), vertex and edge filters (e.g. land only, one plate only).
    * **In `world-builder`:** the lake water balance on top of the Priority-Flood, flow accumulation and Strahler order (the drainage network is a forest given by the steepest descent, ordered by elevation), finite volume operators, Lloyd relaxation.
    * **Precision:** `bergraph`'s costs, distances and flood levels are `f64`; the `f32` fields are widened when passed in and the results narrowed back to `f32` when stored; both conversions are deterministic.
    * **Required from `bergraph`** before `world-builder` is published: a crates.io release under the name `bergraph`; until then it is a git dependency pinned to a revision.
@@ -320,11 +320,11 @@ Phases 1-5 build the whole pipeline on `GoldbergSphere`, the topology CivGame al
 
 ### Phase 2: Tectonics and Elevation
 
-* [ ] Read Viitanen's thesis and the description of the `plate-tectonics` algorithm (§5), without its source code: how plates interact and how mountain ranges and trenches form. Only each plate's general direction of motion is modeled.
-* [ ] Implement `tectonics/partition.rs` (plate growth weighted by continuous noise on the topology).
-* [ ] Implement the tangential velocity field per plate (Euler rotations for spheres, tangent vectors for planes/tori/rings).
-* [ ] Implement `tectonics/boundaries.rs` and `tectonics/uplift.rs` (convergence, subduction, rifting, strike-slip and geodesic decay).
-* [ ] Implement `elevation/` (`field.rs`, `ocean.rs` with area quantile, `detail.rs` with 4D noise on the torus, `quantize.rs`).
+* [x] Read Viitanen's thesis and the description of the `plate-tectonics` algorithm (§5), without its source code: how plates interact and how mountain ranges and trenches form. Only each plate's general direction of motion is modeled.
+* [x] Implement `tectonics/partition.rs` (continental crust from noise, plate growth weighted by continuous noise on the topology).
+* [x] Implement the tangential velocity field per plate (Euler rotations for spheres).
+* [x] Implement `tectonics/boundaries.rs` and `tectonics/uplift.rs` (collision, subduction with trench and arc, ridges, rifts and geodesic decay).
+* [x] Implement `elevation/` (`field.rs`, area-quantile sea level, normalization, `ocean.rs`).
 
 ### Phase 3: Climate and Currents
 
@@ -349,6 +349,7 @@ Phases 1-5 build the whole pipeline on `GoldbergSphere`, the topology CivGame al
 ### Phase 6: Other Topologies
 
 * [ ] Implement `QuadSphere` (equi-angular spherical cube).
+* [ ] Plate velocities as tangent vectors on planes, tori and rings, and noise sampled in 4D on the torus (§6.3).
 * [ ] Implement `PlanarHex`, `PlanarSquare`, `TorusHex` and `RingHex` (with the `cell_is_boundary` flag and periodic wrapping).
 * [ ] Implement *Poisson Disk* / *Fibonacci lattice* sampling and the `delaunator` triangulation (with stereographic projection from a generator on the sphere and periodic replication on the torus/ring) for `VoronoiSphere`, `VoronoiPlane`, `VoronoiTorus` and `VoronoiRing`.
 
@@ -366,10 +367,10 @@ Phases 1-5 build the whole pipeline on `GoldbergSphere`, the topology CivGame al
 | `graph/poles.rs` | `graph/goldberg.rs` | A pentagon on the north pole, rotated without trigonometry |
 | `graph/ordering.rs` | `graph/dual.rs` | `tangent_frame` / `order_around` for counterclockwise polygons; neighbor order comes from the CSR |
 | `graph/relax.rs` | `graph/goldberg.rs` | Replaced by Lloyd relaxation on the generators (§4, Stage 1) |
-| `tectonics/partition.rs` | `tectonics/partition.rs` | Noise-warped weighted growth on `MultiSourceDijkstra`, cost scaled by $d_{ij}$ |
-| `tectonics/boundaries.rs` | `tectonics/boundaries.rs` | Per plate pair classification and strength, with `edge_direction`; tangent velocities on non-spherical topologies |
-| `tectonics/uplift.rs` | `tectonics/uplift.rs` | Decay profiles, on geodesic distances in units of $\bar{d}$ |
-| `elevation/` | `elevation/` | Field composition, coastline noise, freeboard blending, ocean quantile on area |
+| `tectonics/partition.rs` | `tectonics/partition.rs` | Noise-warped weighted growth, cost scaled by $d_{ij}$; crust per cell from noise instead of one kind per plate (Viitanen) |
+| `tectonics/boundaries.rs` | `tectonics/boundaries.rs` | Per plate pair classification and strength; the landform chosen per margin cell by the crust on both sides (Viitanen) |
+| `tectonics/uplift.rs` | `tectonics/uplift.rs` | Gaussian decay profiles on geodesic distances in planet radii, inside the margin's own plate |
+| `elevation/` | `elevation/` | Field composition, relaxation, extreme detail, normalization, ocean quantile on area; coastline noise and freeboard blending are not needed with per-cell crust, droplet erosion is left to hydrology; worldengine's ocean flood-fill from the sea gives the ocean mask |
 | `climate/` | `climate/` | Wind bands with smooth transitions on `cell_tangent_east/north`, temperature, humidity, currents |
 | `hydrology/flow.rs` | `hydrology/flow.rs` | Flood replaced by `bergraph`'s `PriorityFlood`; accumulation and river visibility kept |
 | `hydrology/carve.rs`, `smooth.rs` | same names | Outlet carving and residual lake smoothing, on `f32` elevations |
