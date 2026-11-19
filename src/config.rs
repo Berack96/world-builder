@@ -1,8 +1,13 @@
 use serde::{Deserialize, Serialize};
 
+use crate::TectonicsConfig;
+
 /// Parameters of the generation stages, with sensible defaults; consumers load it from any
 /// format through `serde`, the library reads no files.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 #[serde(default)]
-pub struct WorldgenConfig {}
+pub struct WorldgenConfig {
+    /// Plate tectonics.
+    pub tectonics: TectonicsConfig,
+}

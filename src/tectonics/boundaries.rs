@@ -1,0 +1,145 @@
+//! Margin classification from the relative motion of each pair of plates, and the cells
+//! where each landform starts, chosen by the crust on the two sides of the margin.
+
+use std::collections::BTreeMap;
+
+use glam::DVec3;
+
+use super::{BoundaryKind, TectonicsConfig};
+use crate::{CellId, WorldGraph};
+
+/// Landforms raised or lowered along margins, indexing [`Margins::sources`].
+#[derive(Debug, Clone, Copy)]
+pub(super) enum Feature {
+    /// Continent against continent: a wide range on both sides.
+    Collision = 0,
+    /// Overriding side of a subduction: a volcanic arc or coastal range inland.
+    Arc = 1,
+    /// Subducting oceanic side: a trench along the margin.
+    Trench = 2,
+    /// Oceanic crust moving apart: a mid-ocean ridge.
+    Ridge = 3,
+    /// Continental crust moving apart: a rift valley.
+    Rift = 4,
+}
+
+/// Per-cell margin kind and, per feature, the cells it starts from with its strength.
+pub(super) struct Margins {
+    pub cell_boundary: Vec<Option<BoundaryKind>>,
+    pub sources: [Vec<(CellId, f32)>; 5],
+}
+
+/// Largest relative speed between two unit Euler poles at a point of the unit sphere.
+const MAX_RELATIVE_SPEED: f64 = 2.0;
+
+/// Kind and strength of the margin between two plates, judged once for the whole pair from the
+/// centroids of its margin cells on each side, so that a jagged margin keeps one character.
+fn classify_pair(
+    centroid_a: DVec3,
+    centroid_b: DVec3,
+    pole_a: DVec3,
+    pole_b: DVec3,
+    config: &TectonicsConfig,
+) -> (BoundaryKind, f32) {
+    let relative = pole_a.cross(centroid_a) - pole_b.cross(centroid_b);
+    let speed = relative.length();
+    let floor = f64::from(config.boundary_strength_floor);
+    let strength = floor + (1.0 - floor) * (speed / MAX_RELATIVE_SPEED).clamp(0.0, 1.0);
+    let threshold = f64::from(config.transform_threshold);
+    let kind = if speed < 1e-9 {
+        BoundaryKind::Transform
+    } else {
+        match relative.dot((centroid_b - centroid_a).normalize_or_zero()) / speed {
+            ratio if ratio > threshold => BoundaryKind::Convergent,
+            ratio if ratio < -threshold => BoundaryKind::Divergent,
+            _ => BoundaryKind::Transform,
+        }
+    };
+    (kind, strength as f32)
+}
+
+pub(super) fn classify(
+    graph: &WorldGraph,
+    config: &TectonicsConfig,
+    plate: &[u16],
+    poles: &[DVec3],
+    continental: &[bool],
+) -> Margins {
+    let n = graph.cell_count();
+    let position = |c: CellId| graph.cell_position()[c.0 as usize].as_dvec3();
+    let pair = |a: u16, b: u16| (a.min(b), a.max(b));
+
+    // Sum of the margin cell positions on each side of every plate pair.
+    let mut sums: BTreeMap<(u16, u16), [DVec3; 2]> = BTreeMap::new();
+    for i in 0..n {
+        let p = plate[i as usize];
+        for (_, j) in graph.neighbors(CellId(i)) {
+            let q = plate[j.0 as usize];
+            if p != q {
+                let side = usize::from(p > q);
+                sums.entry(pair(p, q)).or_insert([DVec3::ZERO; 2])[side] += position(CellId(i));
+            }
+        }
+    }
+    let pairs: BTreeMap<(u16, u16), (BoundaryKind, f32)> = sums
+        .into_iter()
+        .map(|((a, b), [sum_a, sum_b])| {
+            let (ca, cb) = (sum_a.normalize_or_zero(), sum_b.normalize_or_zero());
+            (
+                (a, b),
+                classify_pair(ca, cb, poles[a as usize], poles[b as usize], config),
+            )
+        })
+        .collect();
+
+    let mut cell_boundary = vec![None; n as usize];
+    let mut strength = [(); 5].map(|_| vec![0.0f32; n as usize]);
+    for i in 0..n {
+        let (p, cell) = (plate[i as usize], CellId(i));
+        for (edge, j) in graph.neighbors(cell) {
+            let q = plate[j.0 as usize];
+            if p == q {
+                continue;
+            }
+            let (kind, s) = pairs[&pair(p, q)];
+            cell_boundary[i as usize] = cell_boundary[i as usize].max(Some(kind));
+            let (own, other) = (continental[i as usize], continental[j.0 as usize]);
+            let feature = match kind {
+                BoundaryKind::Transform => continue,
+                BoundaryKind::Divergent if own => Feature::Rift,
+                BoundaryKind::Divergent => Feature::Ridge,
+                BoundaryKind::Convergent => match (own, other) {
+                    (true, true) => Feature::Collision,
+                    (true, false) => Feature::Arc,
+                    (false, true) => Feature::Trench,
+                    (false, false) => {
+                        // The side diving faster towards the margin subducts.
+                        let u = graph.edge_direction()[edge.id()].as_dvec3();
+                        let own_speed = poles[p as usize].cross(position(cell)).dot(u);
+                        let other_speed = -poles[q as usize].cross(position(j)).dot(u);
+                        if own_speed > other_speed || (own_speed == other_speed && p < q) {
+                            Feature::Trench
+                        } else {
+                            Feature::Arc
+                        }
+                    }
+                },
+            };
+            let slot = &mut strength[feature as usize][i as usize];
+            *slot = slot.max(s);
+        }
+    }
+
+    let sources = strength.map(|values| {
+        values
+            .iter()
+            .enumerate()
+            .filter(|&(_, &s)| s > 0.0)
+            .map(|(i, &s)| (CellId(i as u32), s))
+            .collect()
+    });
+    Margins {
+        cell_boundary,
+        sources,
+    }
+}
