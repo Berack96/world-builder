@@ -20,8 +20,8 @@ use serde::{Deserialize, Serialize};
 use crate::tectonics::MAX_PARAMETER;
 use crate::{CellId, EdgeId, ElevationLayer, WorldGraph, WorldgenError, seed};
 
-/// Bound of the updates of [`Transport::advect`], in multiples of the cell count.
-const MAX_SWEEPS: usize = 10_000;
+/// Bound of the updates of [`Transport::advect`], in total, as a multiple of the cell count.
+const MAX_SWEEPS: u64 = 2_000;
 
 /// Upper bound of the distances: longer ones barely decay and the sweeps would not converge.
 const MAX_DISTANCE: f32 = 10.0;
@@ -372,8 +372,8 @@ impl Transport {
     ///
     /// # Errors
     ///
-    /// [`WorldgenError::NotConverged`] if the field has not settled after [`MAX_SWEEPS`] updates
-    /// per cell.
+    /// [`WorldgenError::NotConverged`] if the field has not settled after, in total,
+    /// [`MAX_SWEEPS`] times the cell count updates.
     pub(super) fn advect(
         &self,
         graph: &WorldGraph,
@@ -386,7 +386,10 @@ impl Transport {
         let mut active = vec![true; cell_count];
         let mut next_active = vec![false; cell_count];
         let mut value = vec![0.0f32; cell_count];
-        let mut budget = MAX_SWEEPS * cell_count;
+        // Value each cell last propagated downstream: steps below the tolerance add up there
+        // until they exceed it, so no downstream cell keeps a value more than one step stale.
+        let mut sent = vec![0.0f32; cell_count];
+        let mut budget = MAX_SWEEPS * cell_count as u64;
         let mut pending = cell_count;
         while pending > 0 {
             pending = 0;
@@ -405,11 +408,11 @@ impl Transport {
                     inflow += value[j.0 as usize] * self.influx[edge.id()];
                 }
                 let next = update(i, inflow, self.incoming[i], self.outflow[i]);
-                let changed = (next - value[i]).abs() > 1e-5 * (1.0 + next.abs());
                 value[i] = next;
-                if !changed {
+                if (next - sent[i]).abs() <= 1e-5 * (1.0 + next.abs()) {
                     continue;
                 }
+                sent[i] = next;
                 for (edge, j) in graph.neighbors(CellId(i as u32)) {
                     let rj = self.rank[j.0 as usize] as usize;
                     if self.flux[edge.id()] > 0.0 {
@@ -489,5 +492,58 @@ fn upwind_order(graph: &WorldGraph, flux: &[f32]) -> Vec<usize> {
             return order;
         }
         ready.push(next);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{DEFAULT_JITTER, Tessellation};
+
+    #[test]
+    fn active_sweeps_match_plain_gauss_seidel() {
+        let tessellation = Tessellation::GoldbergSphere {
+            max_cells: 2000,
+            jitter: DEFAULT_JITTER,
+        };
+        let graph = WorldGraph::new(tessellation, 1, None).unwrap();
+        let n = graph.cell_count() as usize;
+        // Zonal winds looping around the planet, slowly drifting poleward, and a weak sink.
+        let wind: Vec<Vec3> = (0..n)
+            .map(|i| graph.cell_tangent_east()[i] + 0.2 * graph.cell_tangent_north()[i])
+            .collect();
+        let source = |i: usize| graph.cell_position()[i].x > 0.6;
+        let update = |i: usize, inflow: f32, incoming: f32, _: f32| {
+            if source(i) {
+                1.0
+            } else {
+                inflow / (incoming + graph.cell_area()[i] * 0.5)
+            }
+        };
+        let transport = Transport::new(&graph, &wind);
+        let mut sorted = transport.order.clone();
+        sorted.sort_unstable();
+        assert!(sorted.iter().enumerate().all(|(r, &i)| r == i));
+        assert!((0..n).all(|i| transport.order[transport.rank[i] as usize] == i));
+
+        let active = transport.advect(&graph, update).unwrap();
+        let mut plain = vec![0.0f32; n];
+        for _ in 0..100_000 {
+            let mut step = 0.0f32;
+            for i in 0..n {
+                let mut inflow = 0.0;
+                for (edge, j) in graph.neighbors(CellId(i as u32)) {
+                    inflow += plain[j.0 as usize] * transport.influx[edge.id()];
+                }
+                let next = update(i, inflow, transport.incoming[i], transport.outflow[i]);
+                step = step.max((next - plain[i]).abs());
+                plain[i] = next;
+            }
+            if step < 1e-8 {
+                break;
+            }
+        }
+        let error = (0..n).fold(0.0f32, |e, i| e.max((active[i] - plain[i]).abs()));
+        assert!(error < 8e-5, "error {error}");
     }
 }
