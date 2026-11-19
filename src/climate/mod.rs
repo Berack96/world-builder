@@ -273,7 +273,8 @@ impl ClimateLayer {
 
     /// Updates the climate after `hydrology` reshaped the terrain of `elevation`: the lapse
     /// rate on the cells whose surface changed, and the moisture cycle with the lakes
-    /// evaporating like the sea. Hydrology is not run again.
+    /// evaporating like the sea. Hydrology is not run again. Call it once, on the climate
+    /// `hydrology` was generated from: the lapse rate is applied relative to `elevation`.
     ///
     /// # Errors
     ///
@@ -304,9 +305,10 @@ impl ClimateLayer {
             .iter()
             .map(|&h| h.max(0.0))
             .collect();
+        let mut temperature = self.cell_temperature.clone();
         for i in (0..n).filter(|&i| !is_ocean[i]) {
             let before = elevation.cell_elevation()[i].max(0.0);
-            self.cell_temperature[i] += config.elevation_lapse * (before - surface[i]);
+            temperature[i] += config.elevation_lapse * (before - surface[i]);
         }
         let is_water: Vec<bool> = (0..n)
             .map(|i| is_ocean[i] || hydrology.cell_lake()[i].is_some())
@@ -314,12 +316,13 @@ impl ClimateLayer {
         let moisture = humidity::moisture(
             graph,
             config,
-            &self.cell_temperature,
+            &temperature,
             &surface,
             &is_water,
             &self.cell_wind,
             &Transport::new(graph, &self.cell_wind),
         )?;
+        self.cell_temperature = temperature;
         self.cell_humidity = moisture.humidity;
         self.cell_precipitation = moisture.precipitation;
         self.cell_evaporation = moisture.evaporation;

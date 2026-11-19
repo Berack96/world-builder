@@ -10,7 +10,7 @@ use bergraph::graph_visit::PriorityFlood;
 use super::{NONE, Water, sortable};
 use crate::{CellId, WorldGraph};
 
-/// Drainage of one pass: the flood, the lakes its water balance keeps and the discharge.
+/// Drainage of one pass: the flood and the lakes its water balance keeps.
 pub(super) struct Drainage {
     /// Cell each cell drains to, the one that flooded it; [`NONE`] on the ocean and lakes
     /// with no outlet.
