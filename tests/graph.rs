@@ -387,7 +387,9 @@ fn voronoi_flat_graphs() -> Vec<WorldGraph> {
         graphs.push(grid(
             Tessellation::VoronoiRing {
                 max_cells,
-                width_ratio: 0.3,
+                // The last ring is wide enough to be cut at 1 + overshoot.
+                width_ratio: if seed == 2 { 0.5 } else { 0.3 },
+                overshoot: 0.1,
             },
             seed,
         ));
@@ -653,7 +655,11 @@ fn voronoi_flat_cells_are_about_max_cells_with_flagged_borders() {
             Tessellation::VoronoiRing {
                 max_cells,
                 width_ratio,
-            } => (max_cells, Some(std::f32::consts::PI * width_ratio)),
+                overshoot,
+            } => (
+                max_cells,
+                Some((std::f32::consts::PI * width_ratio).min(1.0 + overshoot)),
+            ),
             _ => unreachable!(),
         };
         let count = graph.cell_count() as usize;
@@ -842,7 +848,8 @@ fn invalid_grid_parameters_are_rejected() {
         assert_eq!(
             name(Tessellation::VoronoiRing {
                 max_cells: 100,
-                width_ratio: ratio
+                width_ratio: ratio,
+                overshoot: 0.1
             }),
             "width_ratio"
         );
@@ -863,6 +870,14 @@ fn invalid_grid_parameters_are_rejected() {
                 width_ratio: 0.2,
                 overshoot,
                 jitter: 0.0
+            }),
+            "overshoot"
+        );
+        assert_eq!(
+            name(Tessellation::VoronoiRing {
+                max_cells: 100,
+                width_ratio: 0.2,
+                overshoot
             }),
             "overshoot"
         );
