@@ -26,7 +26,7 @@ pub(super) struct Flat {
 pub(super) enum Surface {
     /// Plane `z = 0` with `(x, y) = (u, v)`.
     Plane,
-    /// Flat torus `(u, v, 0)` with `v` in [-1, 1).
+    /// Flat torus `(u, v, 0)` with `v` in [-1, 1].
     Torus,
     /// Cylinder of radius 1, `(cos u, v, sin u)`, with its borders at `v = ±y_max`.
     Ring { y_max: f64 },
@@ -53,8 +53,8 @@ impl Surface {
     pub fn basis(self, p: DVec2) -> (DVec3, DVec3) {
         let (u, v) = self.axes(p);
         match self {
-            // North points towards increasing latitude, so it flips at v = 0 and v = -1.
-            Self::Torus if !(p.y < 0.0 && p.y > -1.0) => (-u, -v),
+            // North points towards increasing latitude, so it flips where v is in (0, 1).
+            Self::Torus if p.y > 0.0 && p.y < 1.0 => (-u, -v),
             _ => (u, v),
         }
     }
@@ -297,7 +297,7 @@ fn dual(
                 let far = triangles[opposite as usize]
                     .into_iter()
                     .find(|&v| v != a && v != b)
-                    .unwrap_or(a);
+                    .ok_or(WorldgenError::DegenerateMesh("a triangle repeats a vertex"))?;
                 let radius = wrap(pa - center, period).length_squared();
                 if wrap(points[far as usize] - center, period).length_squared()
                     < radius * (1.0 - 1e-12)
