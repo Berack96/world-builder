@@ -23,6 +23,9 @@ use crate::{CellId, ElevationLayer, WorldGraph, WorldgenError, seed};
 // an upwind ordering if benchmarks show it slow on large graphs.
 const MAX_SWEEPS: usize = 10_000;
 
+/// Upper bound of the distances: longer ones barely decay and the sweeps would not converge.
+const MAX_DISTANCE: f32 = 10.0;
+
 /// Parameters of the climate. Angles are in radians, distances in planet radii.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
@@ -133,8 +136,8 @@ impl ClimateConfig {
             ("rain_distance", self.rain_distance),
         ];
         for (name, value) in distances {
-            if !(0.001..=MAX_PARAMETER).contains(&value) {
-                return invalid(name, "must be in [0.001, 1000]");
+            if !(0.001..=MAX_DISTANCE).contains(&value) {
+                return invalid(name, "must be in [0.001, 10]");
             }
         }
         Ok(())
@@ -199,10 +202,9 @@ impl ClimateLayer {
             .map(|&e| e.max(0.0))
             .collect();
         let cell_wind = wind::winds(graph, config, &latitude, &land_height);
-        let cell_current =
-            current::currents(graph, &latitude, &cell_wind, elevation.cell_is_ocean());
-        let mut rng = Pcg64::seed_from_u64(seed::sub_seed(seed, seed::CLIMATE));
         let is_ocean = elevation.cell_is_ocean();
+        let cell_current = current::currents(graph, &latitude, &cell_wind, is_ocean);
+        let mut rng = Pcg64::seed_from_u64(seed::sub_seed(seed, seed::CLIMATE));
         let cell_temperature = temperature::temperatures(
             graph,
             config,

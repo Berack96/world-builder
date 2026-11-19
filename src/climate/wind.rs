@@ -58,18 +58,18 @@ pub(super) fn winds(
     (0..graph.cell_count() as usize)
         .map(|i| {
             let (east, north) = prevailing(latitude[i], config);
-            let prevailing =
+            let zonal_wind =
                 east * graph.cell_tangent_east()[i] + north * graph.cell_tangent_north()[i];
             let mut terrain = Vec3::ZERO;
             for (edge, j) in graph.neighbors(CellId(i as u32)) {
                 terrain += graph.edge_direction()[edge.id()]
                     * (land_height[i] - land_height[j.0 as usize]);
             }
-            let blended = prevailing + config.wind_terrain_deflection * terrain.normalize_or_zero();
+            let blended = zonal_wind + config.wind_terrain_deflection * terrain.normalize_or_zero();
             let normal = graph.cell_normal()[i];
             let tangent = (blended - blended.dot(normal) * normal).normalize_or_zero();
             if tangent == Vec3::ZERO {
-                prevailing.normalize_or_zero()
+                zonal_wind.normalize_or_zero()
             } else {
                 tangent
             }

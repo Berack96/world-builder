@@ -12,7 +12,8 @@ use crate::{CellId, WorldGraph};
 const EKMAN_ANGLE: f32 = FRAC_PI_4;
 
 /// Surface current of each ocean cell (zero elsewhere), at most unit length: the component
-/// flowing into land is removed, so currents run along the coasts.
+/// flowing into each land neighbor is removed in turn, so currents run along the coasts (a
+/// later removal can leave a small part flowing into an earlier land neighbor).
 pub(super) fn currents(
     graph: &WorldGraph,
     latitude: &[f32],
