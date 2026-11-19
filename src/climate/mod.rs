@@ -208,21 +208,26 @@ impl ClimateLayer {
         let mut rng = Pcg64::seed_from_u64(seed::sub_seed(seed, seed::CLIMATE));
         let sea_level = temperature::sea_level(graph, config, &latitude, rng.next_u32());
 
-        // The land-sea contrast needs a first temperature field, from the winds without it.
+        // One step, not a fixed point: the land-sea contrast comes from a first temperature
+        // pass on the prevailing winds.
         let prevailing = wind::winds(graph, config, &latitude, &land_height);
-        let first_current = current::currents(graph, &latitude, &prevailing, is_ocean);
-        let (first, _) = temperature::temperatures(
-            graph,
-            config,
-            &sea_level,
-            &land_height,
-            is_ocean,
-            (&prevailing, &first_current),
-        )?;
-        let anomaly: Vec<f32> = (0..first.len())
-            .map(|i| first[i] + config.elevation_lapse * land_height[i] - sea_level[i])
-            .collect();
-        let cell_wind = wind::thermal(graph, config, &prevailing, &anomaly);
+        let cell_wind = if config.thermal_wind_strength > 0.0 && range != 0.0 {
+            let first_current = current::currents(graph, &latitude, &prevailing, is_ocean);
+            let (first, _) = temperature::temperatures(
+                graph,
+                config,
+                &sea_level,
+                &land_height,
+                is_ocean,
+                (&prevailing, &first_current),
+            )?;
+            let anomaly: Vec<f32> = (0..first.len())
+                .map(|i| first[i] + config.elevation_lapse * land_height[i] - sea_level[i])
+                .collect();
+            wind::thermal(graph, config, &prevailing, &anomaly)
+        } else {
+            prevailing
+        };
 
         let cell_current = current::currents(graph, &latitude, &cell_wind, is_ocean);
         let (cell_temperature, marine) = temperature::temperatures(

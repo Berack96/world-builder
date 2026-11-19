@@ -6,8 +6,7 @@ use glam::Vec3;
 use super::ClimateConfig;
 use crate::{CellId, WorldGraph};
 
-/// Longest thermal turn added to the unit wind: at most 30°, however sharp the coastal contrast
-/// gets on fine graphs.
+/// sin(30°): the longest turn added to the unit wind, however sharp the coastal contrast gets.
 const MAX_THERMAL_TURN: f32 = 0.5;
 
 /// Half-width, in radians of latitude, of the transition between adjacent bands.
@@ -90,11 +89,8 @@ pub(super) fn thermal(
     wind: &[Vec3],
     anomaly: &[f32],
 ) -> Vec<Vec3> {
-    let range = (config.temperature_equator - config.temperature_pole).abs();
-    if range == 0.0 || config.thermal_wind_strength == 0.0 {
-        return wind.to_vec();
-    }
-    let scale = config.thermal_wind_strength / range;
+    let scale =
+        config.thermal_wind_strength / (config.temperature_equator - config.temperature_pole).abs();
     (0..wind.len())
         .map(|i| {
             let mut gradient = Vec3::ZERO;
