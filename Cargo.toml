@@ -19,3 +19,6 @@ serde = { version = "1.0", features = ["derive"] }
 
 [lints.rust]
 missing_docs = "warn"
+
+[dev-dependencies]
+serde_json = "1"
