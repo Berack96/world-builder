@@ -423,6 +423,7 @@ fn grid_areas_cover_the_domain() {
                     .fold(0.0, f32::max);
                 4.0 * std::f64::consts::PI * f64::from(y_max)
             }
+            // The zig-zag sides of a hexagonal plane cover no simple rectangle.
             _ => continue,
         };
         assert!(
