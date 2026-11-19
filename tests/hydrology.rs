@@ -198,3 +198,40 @@ fn rejects_out_of_range_parameters() {
         ));
     }
 }
+
+#[test]
+fn the_climate_follows_the_new_terrain_and_lakes() {
+    let seed = 3;
+    let tessellation = Tessellation::GoldbergSphere {
+        max_cells: 20000,
+        jitter: DEFAULT_JITTER,
+    };
+    let graph = WorldGraph::new(tessellation, seed, None).unwrap();
+    let tectonics = TectonicsLayer::generate(&graph, &TectonicsConfig::default(), seed).unwrap();
+    let elevation =
+        ElevationLayer::generate(&graph, &tectonics, &ElevationConfig::default(), seed).unwrap();
+    let config = ClimateConfig::default();
+    let before = ClimateLayer::generate(&graph, &elevation, &config, seed).unwrap();
+    let hydrology =
+        HydrologyLayer::generate(&graph, &elevation, &before, &HydrologyConfig::default()).unwrap();
+    let mut after = before.clone();
+    after
+        .update(&graph, &elevation, &hydrology, &config)
+        .unwrap();
+
+    let level = hydrology.cell_water_level();
+    let mut changed = 0;
+    for (i, &new) in level.iter().enumerate() {
+        let old = elevation.cell_elevation()[i].max(0.0);
+        let new = new.max(0.0);
+        let warming = after.cell_temperature()[i] - before.cell_temperature()[i];
+        if old == new {
+            assert_eq!(warming, 0.0);
+        } else {
+            changed += 1;
+            assert!((warming - config.elevation_lapse * (old - new)).abs() < 1e-3);
+        }
+    }
+    assert!(changed > 0);
+    assert_ne!(after.cell_precipitation(), before.cell_precipitation());
+}
