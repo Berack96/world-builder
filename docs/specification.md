@@ -190,9 +190,9 @@ To support both the `jitter > 0` presets and the `Voronoi*` topologies without d
 
 ### Stage 1: Graph Construction and Spatial Optimization
 
-* **Regular, Jittered and Voronoi Tessellation (`graph/icosphere.rs`, `graph/voronoi.rs`, `graph/poles.rs`):** Construction of the primal and dual mesh according to the chosen `Tessellation` preset, computing areas $A_i$, distances $d_{ij}$, shared side lengths $l_{ij}$ and edge directions $\hat{u}_{ij}$ from the circumcenters. The construction runs in `f64` and stores the results in `f32` (§6.6).
-* **Lloyd Relaxation (`graph/relax.rs`):** $k$ iterations of *Lloyd relaxation* (moving each generator to the weighted centroid of its Voronoi polygon and projecting it back onto the manifold, wrapping on periodic topologies) to even out the areas $A_i$, both around the 12 pentagons of the `GoldbergSphere` and in the free `Voronoi*` meshes.
-* **Cache-Friendly Ordering (`graph/ordering.rs`):** Reordering of the `CellId`s along a space-filling curve (e.g. *Morton Z-order* or local BFS) before freezing the `WorldGraph`, so that topologically close cells are contiguous in RAM.
+* **Regular, Jittered and Voronoi Tessellation (`graph/icosphere.rs`, `graph/dual.rs`, `graph/goldberg.rs`):** Construction of the primal and dual mesh according to the chosen `Tessellation` preset, computing areas $A_i$, distances $d_{ij}$, shared side lengths $l_{ij}$ and edge directions $\hat{u}_{ij}$ from the circumcenters. The construction runs in `f64` and stores the results in `f32` (§6.6).
+* **Lloyd Relaxation (`graph/goldberg.rs`):** $k$ iterations of *Lloyd relaxation* (moving each generator to the weighted centroid of its Voronoi polygon and projecting it back onto the manifold, wrapping on periodic topologies) to even out the areas $A_i$, both around the 12 pentagons of the `GoldbergSphere` and in the free `Voronoi*` meshes.
+* **Cache-Friendly Ordering (`graph/goldberg.rs`):** Reordering of the `CellId`s along a space-filling curve (e.g. *Morton Z-order* or local BFS) before freezing the `WorldGraph`, so that topologically close cells are contiguous in RAM.
 
 ### Stage 2: Plate Tectonics (`tectonics/`)
 
@@ -245,7 +245,6 @@ When writing the Rust modules, strictly respect the following legal separation:
 * **`Mindwerks/plate-tectonics` (LGPL-3.0 License):** **Copying or translating its C++ source code is strictly forbidden**: a translation to Rust would be a derivative work and would have to be distributed under the LGPL-3.0. Its algorithm, a raster simulation where plates move and collide on a heightmap, is described in Lauri Viitanen's thesis *Physically Based Terrain Generation: Procedural Heightmap Generation Using Plate Tectonics* (2012). The algorithm and its ideas are reused, the code is not: before implementing `tectonics/` and the uplift of `elevation/`, reading the thesis and the algorithm's description is mandatory, to understand how plates interact (collision, subduction, rifting) and how mountain ranges and trenches form. The implementation is clean room: it is written from the thesis, and the C++ source is not read. The library does not simulate moving plates: it needs only each plate's general direction of motion, which decides where mountains and abysses form along the margins (§4, Stage 2).
 * **Graph Library (`bergraph`):** MIT License, compatible with distributing `world-builder` under MIT.
 * **Noise and PRNG (`noise`, `rand_pcg` - MIT/Apache-2.0):** Coherent noise (OpenSimplex 3D/4D, fBm) and the seeded PRNG.
-* **Icosphere (`hexasphere` - MIT/Apache-2.0):** Subdivided icosahedron for `GoldbergSphere`.
 * **Triangulation (`delaunator` - ISC License):** Freely usable to build the `Voronoi*` meshes on the plane, torus, ring and projected sphere.
 
 ## 6. Technical Challenges, Invariants and Code Standards
@@ -308,11 +307,11 @@ Phases 1-5 build the whole pipeline on `GoldbergSphere`, the topology CivGame al
 
 ### Phase 1: Metric Graph (`WorldGraph`) and `GoldbergSphere`
 
-* [ ] Implement the SoA/CSR structures of `WorldGraph` (with read-only accessors) and the complete `Tessellation` enum (variants other than `GoldbergSphere` return an error until Phase 6).
-* [ ] Implement the user-set `jitter: f32` parameter (range check, `DEFAULT_JITTER`, documented instability threshold) and dual extraction through circumcenters.
-* [ ] Implement `GoldbergSphere` (icosahedral subdivision + Voronoi dual + counterclockwise ordering of the polygon vertices + polar alignment).
-* [ ] Implement Lloyd relaxation (`graph/relax.rs`) and Z-order spatial ordering (`graph/ordering.rs`).
-* [ ] **Topological Invariant Tests**, run on `GoldbergSphere` with `jitter = 0.0` and `jitter = DEFAULT_JITTER`, and on every topology added in Phase 6:
+* [x] Implement the SoA/CSR structures of `WorldGraph` (with read-only accessors) and the complete `Tessellation` enum (variants other than `GoldbergSphere` return an error until Phase 6).
+* [x] Implement the user-set `jitter: f32` parameter (range check, `DEFAULT_JITTER`, documented instability threshold) and dual extraction through circumcenters.
+* [x] Implement `GoldbergSphere` (icosahedral subdivision + Voronoi dual + counterclockwise ordering of the polygon vertices + polar alignment).
+* [x] Implement Lloyd relaxation and Z-order spatial ordering (`graph/goldberg.rs`).
+* [x] **Topological Invariant Tests**, run on `GoldbergSphere` with `jitter = 0.0` and `jitter = DEFAULT_JITTER`, and on every topology added in Phase 6:
   * Edge symmetry (`AdjCsr::twin` of `topology` is an involution: `twin(twin(e)?) == Some(e)`).
   * Strict positivity of `cell_area`, `edge_distance`, `edge_shared_length` (no degenerate or self-intersecting polygons).
   * Orthogonality and unit norm of the tangent basis $(\vec{n}_i, \vec{e}_{\text{east}}, \vec{e}_{\text{north}})$, and `edge_direction` unit and tangent.
@@ -363,10 +362,10 @@ Phases 1-5 build the whole pipeline on `GoldbergSphere`, the topology CivGame al
 
 | CivGame (`civ_worldgen/src/`) | `world-builder` | Port |
 | :--- | :--- | :--- |
-| `graph/icosphere.rs` | `graph/icosphere.rs` | Icosphere sampling with `hexasphere` and dual construction; dual vertices on circumcenters instead of barycenters |
-| `graph/poles.rs` | `graph/poles.rs` | As is: a pentagon on the north pole |
-| `graph/ordering.rs` | `graph/ordering.rs` | `tangent_frame` / `order_around` for counterclockwise polygons; neighbor order comes from the CSR |
-| `graph/relax.rs` | `graph/relax.rs` | Replaced by Lloyd relaxation on the generators (§4, Stage 1) |
+| `graph/icosphere.rs` | `graph/icosphere.rs`, `graph/dual.rs` | Icosphere subdivision written with `libm` slerps instead of `hexasphere`, whose slerps use `std` trigonometry; dual vertices on circumcenters instead of barycenters |
+| `graph/poles.rs` | `graph/goldberg.rs` | A pentagon on the north pole, rotated without trigonometry |
+| `graph/ordering.rs` | `graph/dual.rs` | `tangent_frame` / `order_around` for counterclockwise polygons; neighbor order comes from the CSR |
+| `graph/relax.rs` | `graph/goldberg.rs` | Replaced by Lloyd relaxation on the generators (§4, Stage 1) |
 | `tectonics/partition.rs` | `tectonics/partition.rs` | Noise-warped weighted growth on `MultiSourceDijkstra`, cost scaled by $d_{ij}$ |
 | `tectonics/boundaries.rs` | `tectonics/boundaries.rs` | Per plate pair classification and strength, with `edge_direction`; tangent velocities on non-spherical topologies |
 | `tectonics/uplift.rs` | `tectonics/uplift.rs` | Decay profiles, on geodesic distances in units of $\bar{d}$ |
