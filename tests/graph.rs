@@ -81,7 +81,7 @@ fn euler_characteristic_is_two_and_areas_cover_the_sphere() {
         let faces = graph.cell_count() as i64;
         assert_eq!(vertices - edges + faces, 2);
         let total: f64 = graph.cell_area().iter().map(|&a| f64::from(a)).sum();
-        assert!((total - 4.0 * std::f64::consts::PI).abs() < 1e-3, "{total}");
+        assert!((total - 4.0 * std::f64::consts::PI).abs() < 1e-5, "{total}");
     }
 }
 
@@ -169,6 +169,16 @@ fn invalid_parameters_are_rejected() {
         }
     ));
     assert!(matches!(
+        new(Tessellation::GoldbergSphere {
+            max_cells: usize::MAX,
+            jitter: 0.0
+        }),
+        WorldgenError::InvalidParameter {
+            name: "max_cells",
+            ..
+        }
+    ));
+    assert!(matches!(
         new(Tessellation::QuadSphere { max_cells: 100 }),
         WorldgenError::InvalidParameter {
             name: "tessellation",
@@ -188,4 +198,52 @@ fn serde_round_trip_and_corrupted_input_is_rejected() {
     let mut value: serde_json::Value = serde_json::from_str(&json).unwrap();
     value["cell_area"].as_array_mut().unwrap().pop();
     assert!(serde_json::from_value::<WorldGraph>(value).is_err());
+}
+
+#[test]
+fn shared_sides_are_perpendicular_to_the_generator_chords_and_twins_agree() {
+    for graph in graphs() {
+        let csr = graph.topology().edges();
+        for i in 0..graph.cell_count() {
+            let p = graph.cell_position()[i as usize];
+            for (edge, j) in graph.neighbors(CellId(i)) {
+                let twin = csr.twin(edge).unwrap().id();
+                let e = edge.id();
+                assert_eq!(graph.edge_distance()[e], graph.edge_distance()[twin]);
+                assert_eq!(
+                    graph.edge_shared_length()[e],
+                    graph.edge_shared_length()[twin]
+                );
+                let q = graph.cell_position()[j.0 as usize];
+                let shared: Vec<_> = graph
+                    .cell_polygon(CellId(i))
+                    .iter()
+                    .filter(|v| graph.cell_polygon(j).contains(v))
+                    .map(|&v| graph.dual_vertices()[v as usize])
+                    .collect();
+                assert_eq!(shared.len(), 2);
+                let side = (shared[1] - shared[0]).normalize();
+                assert!(side.dot((q - p).normalize()).abs() < 1e-3);
+            }
+        }
+    }
+}
+
+#[test]
+fn jittered_meshes_are_valid_or_rejected() {
+    for seed in 0..20 {
+        for (jitter, lloyd) in [(DEFAULT_JITTER, Some(0)), (0.3, None), (0.45, Some(0))] {
+            let tessellation = Tessellation::GoldbergSphere {
+                max_cells: 3000,
+                jitter,
+            };
+            match WorldGraph::new(tessellation, seed, lloyd) {
+                Ok(graph) => {
+                    let total: f64 = graph.cell_area().iter().map(|&a| f64::from(a)).sum();
+                    assert!((total - 4.0 * std::f64::consts::PI).abs() < 1e-5, "{total}");
+                }
+                Err(error) => assert!(matches!(error, WorldgenError::DegenerateMesh(_))),
+            }
+        }
+    }
 }

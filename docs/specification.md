@@ -38,8 +38,8 @@ pub struct CellId(pub u32);
 /// Dense identifier of an oriented half-edge (i -> j): its id in the `bergraph` CSR.
 pub type EdgeId = bergraph::EdgeId<u32>;
 
-/// Recommended jitter: below the worst-case threshold where Delaunay triangles can flip (≈ 0.18).
-pub const DEFAULT_JITTER: f32 = 0.15;
+/// Recommended jitter: builds a Delaunay mesh up to a million cells; from ≈ 0.15 some triangles flip.
+pub const DEFAULT_JITTER: f32 = 0.1;
 
 /// Geometrically valid topological presets (regular, jittered and free Voronoi).
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
@@ -178,7 +178,7 @@ On the torus the north vector flips across the bands $v = 0$ and $v = \pm 1$, wh
 
 To support both the `jitter > 0` presets and the `Voronoi*` topologies without distorting the physical computations, Stage 1 must respect these geometric constraints:
 
-1. **User-Controlled Perturbation (*Jitter*):** In the regular presets `jitter` is set by the user in $[0.0, 0.5)$; values outside the range are rejected by `build()`. Every initial generator point $\vec{g}_i$ is moved deterministically (with a PRNG derived from `seed` and the index) along the local tangent plane by a random vector of magnitude $\le \text{jitter} \cdot \bar{d}$ (and projected back onto $S^2$ or the cylinder for the sphere and the ring). Since the combinatorial topology stays fixed, the triangles must stay Delaunay: in the worst case (two adjacent triangles squeezed together) they can flip from $\text{jitter} \approx 0.18$, producing inverted dual sides. The recommended value is `DEFAULT_JITTER` (0.15); above $\approx 0.18$ the documentation warns that the mesh can become unstable, and `build()` returns `WorldgenError::DegenerateMesh` when the invariants of §6.2 fail, instead of a broken world.
+1. **User-Controlled Perturbation (*Jitter*):** In the regular presets `jitter` is set by the user in $[0.0, 0.5)$; values outside the range are rejected by `build()`. Every initial generator point $\vec{g}_i$ is moved deterministically (with a PRNG seeded from `seed`, drawn in generator order) along the local tangent plane by a random vector of magnitude $\le \text{jitter} \cdot \bar{d}$ (and projected back onto $S^2$ or the cylinder for the sphere and the ring). Since the combinatorial topology stays fixed, the triangles must stay Delaunay, but the more cells there are, the more likely it is that some pair of adjacent triangles flips: on the `GoldbergSphere`, `jitter = 0.15` already flips some on a million cells, while 0.12 does not. The recommended value is `DEFAULT_JITTER` (0.1); above it the documentation warns that the mesh can become unstable, and `build()` returns `WorldgenError::DegenerateMesh` when the invariants of §6.2 fail, instead of a broken world.
 2. **Blue Noise Sampling for Free Topologies (`Voronoi*`):** Generating points with pure uniform *white noise* is **forbidden**, because it produces extremely acute triangles (*sliver triangles*) with null or inverted dual sides. The initial points must be generated with **Poisson Disk Sampling** (with minimum radius $r_{\min} \approx 0.75 \sqrt{\frac{A_{\text{tot}}}{N}}$) or with a perturbed Fibonacci lattice on the sphere, followed by at least **2–4 Lloyd relaxation iterations**.
 3. **Mandatory Circumcenters (Voronoi Orthogonality):** In tessellations with `jitter > 0` or `Voronoi*`, the vertices of the dual polygons (`dual_vertices`) **must be the circumcenters** (not the barycenters) of the Delaunay triangles (spherical circumcenters $\text{norm}((\vec{p}_b - \vec{p}_a) \times (\vec{p}_c - \vec{p}_a))$ on the sphere, with the triangle oriented counterclockwise). Circumcenters guarantee that the segment joining two adjacent generators is perpendicular to the shared polygon side $l_{ij}$ ($\vec{p}_j - \vec{p}_i \perp \vec{e}_{\text{dual}}$), a condition required for the finite volume accuracy of hydrology and climate diffusion.
 4. **Triangulation Algorithms per Manifold:**
@@ -257,7 +257,7 @@ When writing the Rust modules, strictly respect the following legal separation:
 
 2. **Degenerate Circumcenters in Perturbed/Voronoi Meshes:**
    * If two Delaunay vertices are nearly collinear, the circumcenter can fall far from the triangle, producing inverted or zero-length dual sides ($l_{ij} \le 0$).
-   * *Rule:* Keep `jitter` below the documented threshold (§3.1), use only *Poisson Disk Sampling* + Lloyd relaxation on `Voronoi*` topologies, and check in the invariants that every half-edge has `edge_shared_length > 1e-6` and that the dual polygons are strictly convex and free of self-intersections; `build()` fails with `WorldgenError::DegenerateMesh` otherwise.
+   * *Rule:* Keep `jitter` below the documented threshold (§3.1), use only *Poisson Disk Sampling* + Lloyd relaxation on `Voronoi*` topologies, and check in the invariants that the triangulation is Delaunay (the far vertex of each neighboring triangle lies outside the circumcircle), that every half-edge has `edge_shared_length > 0` and that the dual polygons are strictly convex and free of self-intersections; short sides are legitimate in jittered meshes, so no absolute threshold is used; `build()` fails with `WorldgenError::DegenerateMesh` otherwise.
 
 3. **Periodic Seams (`TorusHex`, `RingHex`, `VoronoiTorus`, `VoronoiRing`):**
    * Never compute distances, directions or gradients by subtracting `cell_position[j] - cell_position[i]`. Always use `edge_distance[e.id()]`, `edge_direction[e.id()]` and the tangent vectors precomputed while building the graph.

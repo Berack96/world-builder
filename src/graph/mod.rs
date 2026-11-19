@@ -20,8 +20,9 @@ pub struct CellId(pub u32);
 /// Dense identifier of an oriented half-edge (i -> j): its id in the `bergraph` CSR.
 pub type EdgeId = bergraph::EdgeId<u32>;
 
-/// Recommended jitter: below the worst-case threshold where Delaunay triangles can flip (≈ 0.18).
-pub const DEFAULT_JITTER: f32 = 0.15;
+/// Recommended jitter: builds a Delaunay mesh up to a million cells, while from about 0.15
+/// some triangles flip on meshes that large.
+pub const DEFAULT_JITTER: f32 = 0.1;
 
 /// Geometrically valid topological presets (regular, jittered and free Voronoi).
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
@@ -174,7 +175,11 @@ impl TryFrom<WorldGraphData> for WorldGraph {
 
 impl WorldGraph {
     /// Builds the graph of `tessellation`; `lloyd_iterations` overrides the default number of
-    /// Lloyd relaxation iterations (0 for regular grids, 1 for jittered ones).
+    /// Lloyd relaxation iterations (0 for regular grids, 1 for jittered ones), each one a pass
+    /// over every cell.
+    ///
+    /// Above [`DEFAULT_JITTER`] triangles can flip, more likely the more cells there are, and
+    /// the build then fails with [`WorldgenError::DegenerateMesh`] for some seeds.
     ///
     /// # Errors
     ///
@@ -203,15 +208,17 @@ impl WorldGraph {
                 reason: "a GoldbergSphere has at least 12 cells",
             });
         }
-        let frequency = u32::try_from(((max_cells - 2) / 10).isqrt()).map_err(|_| {
-            WorldgenError::InvalidParameter {
+        let frequency = ((max_cells - 2) / 10).isqrt() as u128;
+        // Six half-edges per cell must fit the u32 edge ids.
+        if (10 * frequency * frequency + 2) * 6 > u128::from(u32::MAX) {
+            return Err(WorldgenError::InvalidParameter {
                 name: "max_cells",
-                reason: "too many cells",
-            }
-        })?;
+                reason: "too many cells for u32 edge ids",
+            });
+        }
         let lloyd_iterations = lloyd_iterations.unwrap_or(u32::from(jitter > 0.0));
         let (points, triangles) =
-            goldberg::generate(frequency, f64::from(jitter), seed, lloyd_iterations);
+            goldberg::generate(frequency as u32, f64::from(jitter), seed, lloyd_iterations);
         Self::from_sphere(tessellation, &points, &triangles)
     }
 
@@ -234,7 +241,7 @@ impl WorldGraph {
         left.sort_unstable();
         let left_of = |a: u32, b: u32| {
             left.binary_search_by_key(&(a, b), |&(edge, _)| edge)
-                .map(|i| centers[left[i].1 as usize])
+                .map(|i| left[i].1 as usize)
                 .map_err(|_| WorldgenError::DegenerateMesh("an edge borders one triangle only"))
         };
 
@@ -260,9 +267,20 @@ impl WorldGraph {
                 let (a, b) = (i as u32, edge.to.id() as u32);
                 let q = points[b as usize];
                 let chord = q - p;
+                let (t, opposite) = (left_of(a, b)?, left_of(b, a)?);
+                // Delaunay: the far vertex of the opposite triangle lies outside the circumcircle.
+                let far = triangles[opposite]
+                    .into_iter()
+                    .find(|&v| v != a && v != b)
+                    .unwrap_or(a);
+                if centers[t].dot(points[far as usize]) > centers[t].dot(p) + 1e-12 {
+                    return Err(WorldgenError::DegenerateMesh(
+                        "the triangulation is not Delaunay",
+                    ));
+                }
                 let e = edge.key.id();
                 edge_distance[e] = dual::arc(p, q) as f32;
-                edge_shared_length[e] = dual::arc(left_of(a, b)?, left_of(b, a)?) as f32;
+                edge_shared_length[e] = dual::arc(centers[t], centers[opposite]) as f32;
                 edge_direction[e] = (chord - p * p.dot(chord)).normalize().as_vec3();
             }
         }
@@ -278,6 +296,7 @@ impl WorldGraph {
             let convex = (0..n).all(|k| {
                 let corner = |j: usize| centers[polygon[(k + j) % n] as usize];
                 dual::triangle_area(corner(0), corner(1), corner(2)) > 0.0
+                    && dual::triangle_area(p, corner(0), corner(1)) > 0.0
             });
             if !convex {
                 return Err(WorldgenError::DegenerateMesh(
@@ -323,7 +342,8 @@ impl WorldGraph {
         Ok(graph)
     }
 
-    /// Checks array lengths, indices and the strict positivity of areas, distances and sides.
+    /// Checks array lengths, indices, finite values and the strict positivity of areas,
+    /// distances and sides.
     fn check(&self) -> Result<(), WorldgenError> {
         let n = self.cell_count as usize;
         let half_edges = self.topology.edges().all().count();
@@ -358,17 +378,35 @@ impl WorldGraph {
                 "array lengths or indices do not match",
             ));
         }
-        if !self.cell_area.iter().all(|&a| a > 0.0) {
+        let finite = [
+            &self.edge_direction,
+            &self.cell_position,
+            &self.cell_normal,
+            &self.cell_tangent_east,
+            &self.cell_tangent_north,
+            &self.dual_vertices,
+        ]
+        .iter()
+        .all(|field| field.iter().all(|v| v.is_finite()))
+            && self.cell_latitude.iter().all(|l| l.is_finite());
+        if !finite {
+            return Err(WorldgenError::DegenerateMesh("a value is not finite"));
+        }
+        if !self.cell_area.iter().all(|&a| a > 0.0 && a.is_finite()) {
             return Err(WorldgenError::DegenerateMesh(
                 "a cell has a non-positive area",
             ));
         }
-        if !self.edge_distance.iter().all(|&d| d > 0.0) {
+        if !self.edge_distance.iter().all(|&d| d > 0.0 && d.is_finite()) {
             return Err(WorldgenError::DegenerateMesh(
                 "two neighbors have a non-positive distance",
             ));
         }
-        if !self.edge_shared_length.iter().all(|&l| l > 1e-6) {
+        if !self
+            .edge_shared_length
+            .iter()
+            .all(|&l| l > 0.0 && l.is_finite())
+        {
             return Err(WorldgenError::DegenerateMesh(
                 "two neighbors share a degenerate side",
             ));
