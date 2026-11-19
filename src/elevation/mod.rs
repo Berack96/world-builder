@@ -1,0 +1,181 @@
+//! Elevation: crust freeboard, tectonic uplift and fractal detail, relaxed, with the sea level
+//! set by area and the result normalized around it.
+
+mod field;
+mod ocean;
+
+use rand_core::{Rng, SeedableRng};
+use rand_pcg::Pcg64;
+use serde::{Deserialize, Serialize};
+
+use crate::{TectonicsLayer, WorldGraph, WorldgenError, quantile, seed};
+
+/// Parameters of the elevation field.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+#[serde(default)]
+pub struct ElevationConfig {
+    /// Fraction of the surface area below sea level.
+    pub ocean_ratio: f32,
+    /// Height of continental crust over oceanic crust, before uplift and detail.
+    pub continental_freeboard: f32,
+    /// Half-width, in continentality units, of the slope from oceanic to continental crust.
+    pub shelf_width: f32,
+    /// Base frequency of the fractal detail noise.
+    pub noise_frequency: f32,
+    /// Octaves of the fractal detail noise.
+    pub noise_octaves: u32,
+    /// Amplitude decay per octave of the fractal detail noise.
+    pub noise_persistence: f32,
+    /// Frequency growth per octave of the fractal detail noise.
+    pub noise_lacunarity: f32,
+    /// Weight of the fractal detail noise.
+    pub noise_weight: f32,
+    /// How much strong uplift damps the detail noise (0: not at all).
+    pub tectonic_dominance: f32,
+    /// Passes of the relaxation that moves each cell towards the mean of its neighbors.
+    pub relaxation_passes: u32,
+    /// Share of the way to that mean covered by each pass, in `[0, 1]`.
+    pub relaxation_strength: f32,
+    /// Frequency of the high-frequency detail added to mountains and sea floors.
+    pub detail_noise_frequency: f32,
+    /// Weight of that detail; 0 skips it.
+    pub detail_noise_weight: f32,
+    /// Area fraction, from the top and from the bottom, that counts as mountain or deep floor.
+    pub detail_extreme_fraction: f32,
+    /// Area fraction, at each end, clipped as outliers before normalizing.
+    pub outlier_clip_fraction: f32,
+    /// Smallest raw height above sea level that maps to the top of the land scale.
+    pub relief_span: f32,
+}
+
+impl Default for ElevationConfig {
+    fn default() -> Self {
+        Self {
+            ocean_ratio: 0.7,
+            continental_freeboard: 0.5,
+            shelf_width: 0.05,
+            noise_frequency: 1.3,
+            noise_octaves: 3,
+            noise_persistence: 0.5,
+            noise_lacunarity: 2.0,
+            noise_weight: 0.8,
+            tectonic_dominance: 2.0,
+            relaxation_passes: 6,
+            relaxation_strength: 0.35,
+            detail_noise_frequency: 6.0,
+            detail_noise_weight: 0.05,
+            detail_extreme_fraction: 0.15,
+            outlier_clip_fraction: 0.005,
+            relief_span: 0.8,
+        }
+    }
+}
+
+impl ElevationConfig {
+    fn validate(&self) -> Result<(), WorldgenError> {
+        let invalid = |name, reason| Err(WorldgenError::InvalidParameter { name, reason });
+        let fractions = [
+            ("ocean_ratio", self.ocean_ratio),
+            ("relaxation_strength", self.relaxation_strength),
+            ("detail_extreme_fraction", self.detail_extreme_fraction),
+        ];
+        for (name, value) in fractions {
+            if !(0.0..=1.0).contains(&value) {
+                return invalid(name, "must be in [0, 1]");
+            }
+        }
+        if !(0.0..0.5).contains(&self.outlier_clip_fraction) {
+            return invalid("outlier_clip_fraction", "must be in [0, 0.5)");
+        }
+        let non_negative = [
+            ("continental_freeboard", self.continental_freeboard),
+            ("shelf_width", self.shelf_width),
+            ("noise_frequency", self.noise_frequency),
+            ("noise_persistence", self.noise_persistence),
+            ("noise_lacunarity", self.noise_lacunarity),
+            ("noise_weight", self.noise_weight),
+            ("tectonic_dominance", self.tectonic_dominance),
+            ("detail_noise_frequency", self.detail_noise_frequency),
+            ("detail_noise_weight", self.detail_noise_weight),
+            ("relief_span", self.relief_span),
+        ];
+        for (name, value) in non_negative {
+            if !(value >= 0.0 && value.is_finite()) {
+                return invalid(name, "must be finite and non-negative");
+            }
+        }
+        if self.noise_octaves == 0 || self.noise_octaves > 32 {
+            return invalid("noise_octaves", "must be in [1, 32]");
+        }
+        Ok(())
+    }
+}
+
+/// Output of the elevation stage: heights normalized around sea level and the ocean mask.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ElevationLayer {
+    cell_elevation: Vec<f32>,
+    cell_is_ocean: Vec<bool>,
+}
+
+impl ElevationLayer {
+    /// Generates the elevation of `graph` from its `tectonics`.
+    ///
+    /// # Errors
+    ///
+    /// [`WorldgenError::InvalidParameter`] if `config` is out of range.
+    pub fn generate(
+        graph: &WorldGraph,
+        tectonics: &TectonicsLayer,
+        config: &ElevationConfig,
+        seed: u64,
+    ) -> Result<Self, WorldgenError> {
+        config.validate()?;
+        let mut rng = Pcg64::seed_from_u64(seed::sub_seed(seed, 2));
+        let mut raw = field::raw(graph, tectonics, config, rng.next_u32());
+        field::relax(graph, &mut raw, config);
+        field::add_extreme_detail(graph, &mut raw, config, rng.next_u32());
+
+        let areas = graph.cell_area();
+        let sea = quantile::area_quantile(&raw, areas, config.ocean_ratio);
+        let clip = config.outlier_clip_fraction;
+        let low = quantile::area_quantile(&raw, areas, clip).min(sea);
+        let high = (sea + config.relief_span)
+            .max(quantile::area_quantile(&raw, areas, 1.0 - clip))
+            .max(sea);
+        let normalize = |value: f32, from: f32, to: f32| {
+            if to <= from {
+                0.0
+            } else {
+                ((value - from) / (to - from)).clamp(0.0, 1.0)
+            }
+        };
+        let cell_elevation: Vec<f32> = raw
+            .iter()
+            .map(|&v| {
+                if v > sea {
+                    normalize(v, sea, high)
+                } else {
+                    normalize(v, low, sea) - 1.0
+                }
+            })
+            .collect();
+        let cell_is_ocean = ocean::ocean(graph, tectonics, &cell_elevation);
+        Ok(Self {
+            cell_elevation,
+            cell_is_ocean,
+        })
+    }
+
+    /// Elevation of each cell: `(0, 1]` above sea level, `[-1, 0]` at or below it.
+    pub fn cell_elevation(&self) -> &[f32] {
+        &self.cell_elevation
+    }
+
+    /// True for cells below sea level that are connected to oceanic crust below sea level;
+    /// other cells below sea level are inland depressions.
+    pub fn cell_is_ocean(&self) -> &[bool] {
+        &self.cell_is_ocean
+    }
+}
