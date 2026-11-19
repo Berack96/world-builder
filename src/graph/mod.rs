@@ -72,6 +72,9 @@ pub enum Tessellation {
         max_cells: usize,
         /// Width of the ring over its circumference.
         width_ratio: f32,
+        /// How far beyond `y = ±1` the borders may go before the rows are squashed to stay
+        /// within `±(1 + overshoot)`: below that the hexagons are regular.
+        overshoot: f32,
         /// Perturbation of the generators, as a fraction of the mean cell distance.
         jitter: f32,
     },
@@ -254,19 +257,27 @@ impl WorldGraph {
             Tessellation::RingHex {
                 max_cells,
                 width_ratio,
+                overshoot,
                 jitter,
             } => {
                 let width_ratio = check_ratio("width_ratio", width_ratio)?;
+                if !(overshoot.is_finite() && overshoot >= 0.0) {
+                    return Err(WorldgenError::InvalidParameter {
+                        name: "overshoot",
+                        reason: "must be finite and non-negative",
+                    });
+                }
                 let jitter = check_jitter(jitter)?;
                 // Regular hexagons: the width is (rows - 1) row steps, the circumference
                 // `columns` column steps.
                 let ratio = sqrt_3 / (2.0 * width_ratio);
                 let (columns, rows) = flat::grid_size(max_cells, ratio, 1, (3, 2))?;
                 let side = core::f64::consts::TAU / columns as f64;
-                let step = DVec2::new(side, side * sqrt_3 / 2.0);
+                let y_limit = 1.0 + f64::from(overshoot);
+                let y_max = ((rows - 1) as f64 * side * sqrt_3 / 4.0).min(y_limit);
+                let step = DVec2::new(side, 2.0 * y_max / (rows - 1) as f64);
                 let period = DVec2::new(core::f64::consts::TAU, 0.0);
                 let mesh = flat::hex(columns, rows, step, period, jitter, seed, lloyd(jitter))?;
-                let y_max = (rows - 1) as f64 * step.y / 2.0;
                 return Self::from_flat(tessellation, mesh, flat::Surface::Ring { y_max });
             }
             _ => {

@@ -282,6 +282,7 @@ fn flat_graphs() -> Vec<WorldGraph> {
             Tessellation::RingHex {
                 max_cells: 2000,
                 width_ratio: 0.2,
+                overshoot: 0.1,
                 jitter,
             },
             seed,
@@ -319,6 +320,7 @@ fn tiny_grids() -> Vec<WorldGraph> {
         Tessellation::RingHex {
             max_cells: 6,
             width_ratio: 0.1,
+            overshoot: 0.1,
             jitter: 0.0,
         },
         0,
@@ -507,12 +509,42 @@ fn grid_bases_directions_and_polygons_are_consistent() {
 }
 
 #[test]
+fn ring_hexagons_are_regular_until_the_borders_pass_the_overshoot() {
+    let ring = |width_ratio| {
+        grid(
+            Tessellation::RingHex {
+                max_cells: 2000,
+                width_ratio,
+                overshoot: 0.2,
+                jitter: 0.0,
+            },
+            0,
+        )
+    };
+    let extent = |graph: &WorldGraph| {
+        let y = graph.cell_position().iter().map(|p| p.y.abs());
+        let (min, max) = graph
+            .edge_distance()
+            .iter()
+            .fold((f32::INFINITY, 0.0f32), |(lo, hi), &d| {
+                (lo.min(d), hi.max(d))
+            });
+        (y.fold(0.0, f32::max), max / min)
+    };
+    let (y_max, spread) = extent(&ring(0.25));
+    assert!(y_max < 1.0 && spread < 1.0 + 1e-3);
+    let (y_max, spread) = extent(&ring(0.5));
+    assert!((y_max - 1.2).abs() < 1e-5 && spread > 1.05);
+}
+
+#[test]
 fn grid_jitter_depends_on_the_seed_and_spares_the_borders() {
     let ring = |seed| {
         grid(
             Tessellation::RingHex {
                 max_cells: 500,
                 width_ratio: 0.3,
+                overshoot: 0.1,
                 jitter: DEFAULT_JITTER,
             },
             seed,
@@ -586,9 +618,21 @@ fn invalid_grid_parameters_are_rejected() {
             name(Tessellation::RingHex {
                 max_cells: 100,
                 width_ratio: ratio,
+                overshoot: 0.1,
                 jitter: 0.0
             }),
             "width_ratio"
+        );
+    }
+    for overshoot in [-0.1, f32::INFINITY, f32::NAN] {
+        assert_eq!(
+            name(Tessellation::RingHex {
+                max_cells: 100,
+                width_ratio: 0.2,
+                overshoot,
+                jitter: 0.0
+            }),
+            "overshoot"
         );
     }
     for jitter in [-0.1, 0.5, f32::NAN] {
@@ -638,6 +682,7 @@ fn jittered_grids_are_valid_or_rejected() {
                 Tessellation::RingHex {
                     max_cells: 2000,
                     width_ratio: 0.05,
+                    overshoot: 0.1,
                     jitter,
                 },
             ];
