@@ -1,6 +1,7 @@
 //! Climate: insolation, prevailing winds, ocean currents, temperature and the moisture cycle
 //! that gives precipitation and evaporation.
 
+mod current;
 mod season;
 mod wind;
 
@@ -91,6 +92,7 @@ pub struct ClimateLayer {
     cell_insolation: Vec<f32>,
     cell_seasonal_range: Vec<f32>,
     cell_wind: Vec<Vec3>,
+    cell_current: Vec<Vec3>,
 }
 
 impl ClimateLayer {
@@ -138,10 +140,13 @@ impl ClimateLayer {
             .map(|&e| e.max(0.0))
             .collect();
         let cell_wind = wind::winds(graph, config, &latitude, &land_height);
+        let cell_current =
+            current::currents(graph, &latitude, &cell_wind, elevation.cell_is_ocean());
         Ok(Self {
             cell_insolation,
             cell_seasonal_range,
             cell_wind,
+            cell_current,
         })
     }
 
@@ -158,5 +163,11 @@ impl ClimateLayer {
     /// Unit wind direction of each cell, tangent to the surface.
     pub fn cell_wind(&self) -> &[Vec3] {
         &self.cell_wind
+    }
+
+    /// Surface current of each ocean cell, tangent and at most unit length; zero on land and
+    /// inland depressions.
+    pub fn cell_current(&self) -> &[Vec3] {
+        &self.cell_current
     }
 }

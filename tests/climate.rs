@@ -1,8 +1,9 @@
 //! Insolation, winds, currents, temperature and the moisture cycle.
 
+use glam::Vec3;
 use world_builder::{
-    ClimateConfig, ClimateLayer, DEFAULT_JITTER, ElevationConfig, ElevationLayer, TectonicsConfig,
-    TectonicsLayer, Tessellation, WorldGraph, WorldgenError,
+    CellId, ClimateConfig, ClimateLayer, DEFAULT_JITTER, ElevationConfig, ElevationLayer,
+    TectonicsConfig, TectonicsLayer, Tessellation, WorldGraph, WorldgenError,
 };
 
 fn world(seed: u64, config: &ClimateConfig) -> (WorldGraph, ElevationLayer, ClimateLayer) {
@@ -54,12 +55,33 @@ fn winds_are_unit_tangent_and_trades_blow_west_over_the_ocean() {
 }
 
 #[test]
+fn currents_stay_at_sea_and_run_along_the_coasts() {
+    let (graph, elevation, climate) = world(3, &ClimateConfig::default());
+    let ocean = elevation.cell_is_ocean();
+    for (i, current) in climate.cell_current().iter().enumerate() {
+        if !ocean[i] {
+            assert_eq!(*current, Vec3::ZERO);
+            continue;
+        }
+        assert!(current.length() <= 1.0 + 1e-4);
+        assert!(current.dot(graph.cell_normal()[i]).abs() < 1e-4);
+        // Steered along the coast: no current flows straight into the land.
+        for (edge, j) in graph.neighbors(CellId(i as u32)) {
+            if !ocean[j.0 as usize] {
+                assert!(current.dot(graph.edge_direction()[edge.id()]) < 0.5);
+            }
+        }
+    }
+}
+
+#[test]
 fn same_seed_same_climate() {
     let config = ClimateConfig::default();
     let (_, _, a) = world(5, &config);
     let (_, _, b) = world(5, &config);
     assert_eq!(a.cell_wind(), b.cell_wind());
     assert_eq!(a.cell_seasonal_range(), b.cell_seasonal_range());
+    assert_eq!(a.cell_current(), b.cell_current());
 }
 
 #[test]
