@@ -75,6 +75,96 @@ fn currents_stay_at_sea_and_run_along_the_coasts() {
 }
 
 #[test]
+fn temperature_follows_latitude_and_altitude() {
+    let config = ClimateConfig::default();
+    let (graph, elevation, climate) = world(6, &config);
+    let range = config.temperature_equator - config.temperature_pole;
+    let noise = config.temperature_noise * range;
+    let (mut tropics, mut tropics_area, mut polar, mut polar_area) = (0.0, 0.0, 0.0, 0.0);
+    for (i, &t) in climate.cell_temperature().iter().enumerate() {
+        let lowest = config.temperature_pole - config.elevation_lapse - noise;
+        assert!(t > lowest && t < config.temperature_equator + noise);
+        let area = graph.cell_area()[i];
+        if graph.cell_latitude()[i].abs() < 0.2 && elevation.cell_is_ocean()[i] {
+            (tropics, tropics_area) = (tropics + t * area, tropics_area + area);
+        }
+        if graph.cell_latitude()[i].abs() > 0.8 && elevation.cell_is_ocean()[i] {
+            (polar, polar_area) = (polar + t * area, polar_area + area);
+        }
+    }
+    assert!(tropics / tropics_area > 20.0 && polar / polar_area < 0.0);
+}
+
+#[test]
+fn ocean_evaporation_balances_precipitation() {
+    let (graph, elevation, climate) = world(7, &ClimateConfig::default());
+    let areas = graph.cell_area();
+    let (mut rain, mut evaporation) = (0.0f64, 0.0f64);
+    for (i, &area) in areas.iter().enumerate() {
+        let p = climate.cell_precipitation()[i];
+        let e = climate.cell_evaporation()[i];
+        assert!(p.is_finite() && p >= 0.0 && e.is_finite() && e >= 0.0);
+        rain += f64::from(p * area);
+        if elevation.cell_is_ocean()[i] {
+            evaporation += f64::from(e * area);
+        }
+    }
+    assert!((rain - evaporation).abs() < 1e-3 * evaporation);
+}
+
+#[test]
+fn coasts_are_wetter_and_lee_slopes_drier() {
+    let (graph, elevation, climate) = world(8, &ClimateConfig::default());
+    let ocean = elevation.cell_is_ocean();
+    let height = |i: usize| elevation.cell_elevation()[i].max(0.0);
+    let precipitation = climate.cell_precipitation();
+    let near_ocean = |i: usize| {
+        graph
+            .neighbors(CellId(i as u32))
+            .any(|(_, j)| ocean[j.0 as usize])
+    };
+    let mean = |cells: Vec<usize>| {
+        assert!(cells.len() > 20);
+        cells.iter().map(|&i| precipitation[i]).sum::<f32>() / cells.len() as f32
+    };
+    let land: Vec<usize> = (0..ocean.len()).filter(|&i| !ocean[i]).collect();
+    let coast = land.iter().copied().filter(|&i| near_ocean(i)).collect();
+    let inland = land
+        .iter()
+        .copied()
+        .filter(|&i| {
+            !graph
+                .neighbors(CellId(i as u32))
+                .any(|(_, j)| near_ocean(j.0 as usize))
+        })
+        .collect();
+    assert!(mean(coast) > 2.0 * mean(inland));
+
+    // The neighbor the wind comes from: climbing cells rain, cells past a crest stay dry.
+    let upwind = |i: usize| {
+        let wind = climate.cell_wind()[i];
+        graph
+            .neighbors(CellId(i as u32))
+            .min_by(|a, b| {
+                let da = wind.dot(graph.edge_direction()[a.0.id()]);
+                da.total_cmp(&wind.dot(graph.edge_direction()[b.0.id()]))
+            })
+            .unwrap()
+            .1
+            .0 as usize
+    };
+    let climbing = land
+        .iter()
+        .copied()
+        .filter(|&i| height(i) > height(upwind(i)) + 0.05);
+    let descending = land
+        .iter()
+        .copied()
+        .filter(|&i| height(upwind(i)) > height(i) + 0.05);
+    assert!(mean(climbing.collect()) > 2.0 * mean(descending.collect()));
+}
+
+#[test]
 fn same_seed_same_climate() {
     let config = ClimateConfig::default();
     let (_, _, a) = world(5, &config);
@@ -82,6 +172,8 @@ fn same_seed_same_climate() {
     assert_eq!(a.cell_wind(), b.cell_wind());
     assert_eq!(a.cell_seasonal_range(), b.cell_seasonal_range());
     assert_eq!(a.cell_current(), b.cell_current());
+    assert_eq!(a.cell_precipitation(), b.cell_precipitation());
+    assert_ne!(a.cell_temperature(), world(6, &config).2.cell_temperature());
 }
 
 #[test]
@@ -101,6 +193,10 @@ fn invalid_config_is_rejected() {
         with(|c: &mut ClimateConfig| c.polar_wind_boundary = 2.0),
         with(|c: &mut ClimateConfig| c.temperature_pole = f32::NAN),
         with(|c: &mut ClimateConfig| c.wind_terrain_deflection = f32::INFINITY),
+        with(|c: &mut ClimateConfig| c.coastal_current_strength = 1.5),
+        with(|c: &mut ClimateConfig| c.evaporation_rate = -1.0),
+        with(|c: &mut ClimateConfig| c.rain_distance = 0.0),
+        with(|c: &mut ClimateConfig| c.current_mixing_distance = f32::NAN),
     ] {
         assert!(matches!(
             ClimateLayer::generate(&graph, &elevation, &config, 0),

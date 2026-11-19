@@ -1,0 +1,68 @@
+//! Temperature: latitude and noise at sea level, sea surface carried by the currents, coasts
+//! moderated by the marine air the wind brings inland, lapse rate on land.
+
+use glam::Vec3;
+use noise::{Fbm, NoiseFn, OpenSimplex};
+
+use super::{ClimateConfig, advect};
+use crate::WorldGraph;
+
+/// Temperature of each cell, in °C.
+pub(super) fn temperatures(
+    graph: &WorldGraph,
+    config: &ClimateConfig,
+    latitude: &[f32],
+    land_height: &[f32],
+    is_ocean: &[bool],
+    (wind, current): (&[Vec3], &[Vec3]),
+    noise_seed: u32,
+) -> Vec<f32> {
+    let range = config.temperature_equator - config.temperature_pole;
+    let noise = Fbm::<OpenSimplex>::new(noise_seed);
+    let sea_level: Vec<f32> = latitude
+        .iter()
+        .zip(graph.cell_position())
+        .map(|(&l, p)| {
+            let detail = noise.get(p.as_dvec3().to_array()) as f32;
+            config.temperature_pole
+                + range * (libm::cosf(l).clamp(0.0, 1.0) + config.temperature_noise * detail)
+        })
+        .collect();
+    let areas = graph.cell_area();
+
+    // Temperature is carried, not accumulated: each cell mixes the water or air flowing in
+    // with the local value, whatever the divergence of the flow.
+    let mixing = 1.0 / config.current_mixing_distance;
+    let water = advect(graph, current, |i, inflow, incoming, _| {
+        if !is_ocean[i] {
+            return sea_level[i];
+        }
+        let local = areas[i] * mixing;
+        (inflow + local * sea_level[i]) / (incoming + local)
+    });
+
+    // Share of marine air over each cell and the sea temperature it carries.
+    let decay = 1.0 / config.rain_distance;
+    let marine_air = |source: &dyn Fn(usize) -> f32| {
+        advect(graph, wind, |i, inflow, incoming, _| {
+            if is_ocean[i] {
+                source(i)
+            } else {
+                inflow / (incoming + areas[i] * decay)
+            }
+        })
+    };
+    let marine = marine_air(&|_| 1.0);
+    let marine_heat = marine_air(&|i| water[i]);
+
+    (0..sea_level.len())
+        .map(|i| {
+            if is_ocean[i] {
+                return water[i];
+            }
+            let moderated = sea_level[i]
+                + config.coastal_current_strength * (marine_heat[i] - marine[i] * sea_level[i]);
+            moderated - config.elevation_lapse * land_height[i]
+        })
+        .collect()
+}

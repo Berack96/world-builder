@@ -2,18 +2,28 @@
 //! that gives precipitation and evaporation.
 
 mod current;
+mod humidity;
 mod season;
+mod temperature;
 mod wind;
 
 use std::f32::consts::{FRAC_PI_2, FRAC_PI_3, FRAC_PI_6};
 
+use bergraph::graph_view::GraphView;
 use glam::Vec3;
+use rand_core::{Rng, SeedableRng};
+use rand_pcg::Pcg64;
 use serde::{Deserialize, Serialize};
 
 use crate::tectonics::MAX_PARAMETER;
-use crate::{ElevationLayer, WorldGraph, WorldgenError};
+use crate::{CellId, ElevationLayer, WorldGraph, WorldgenError, seed};
 
-/// Parameters of the climate. Angles are in radians.
+/// Bound of the sweeps of [`advect`].
+// shortcut: Gauss-Seidel in cell order needs about one sweep per cell crossed upstream; switch to
+// an upwind ordering if benchmarks show it slow on large graphs.
+const MAX_SWEEPS: usize = 10_000;
+
+/// Parameters of the climate. Angles are in radians, distances in planet radii.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 #[serde(default)]
@@ -33,6 +43,23 @@ pub struct ClimateConfig {
     pub polar_wind_boundary: f32,
     /// How much the wind turns away from relief instead of crossing it (0: not at all).
     pub wind_terrain_deflection: f32,
+    /// Weight of the fractal noise on the sea-level temperature, as a fraction of the
+    /// equator-to-pole range.
+    pub temperature_noise: f32,
+    /// Temperature lost by land when its elevation goes from 0 to 1, in °C.
+    pub elevation_lapse: f32,
+    /// Distance over which surface water carried by a current takes the local temperature.
+    pub current_mixing_distance: f32,
+    /// How much land is pulled towards the temperature of the sea air the wind brings, in
+    /// `[0, 1]`.
+    pub coastal_current_strength: f32,
+    /// Distance over land in which the air rains out its moisture and loses its sea temperature.
+    pub rain_distance: f32,
+    /// Extra rain where the wind climbs, per unit of slope along the wind.
+    pub rain_shadow_strength: f32,
+    /// Rate, per planet radius of wind path, at which air over open water moves towards its
+    /// moisture capacity.
+    pub evaporation_rate: f32,
 }
 
 impl Default for ClimateConfig {
@@ -45,6 +72,13 @@ impl Default for ClimateConfig {
             trade_wind_boundary: FRAC_PI_6,
             polar_wind_boundary: FRAC_PI_3,
             wind_terrain_deflection: 0.5,
+            temperature_noise: 0.08,
+            elevation_lapse: 40.0,
+            current_mixing_distance: 0.5,
+            coastal_current_strength: 0.3,
+            rain_distance: 0.3,
+            rain_shadow_strength: 0.6,
+            evaporation_rate: 10.0,
         }
     }
 }
@@ -73,13 +107,34 @@ impl ClimateConfig {
                 return invalid(name, "must be in [-1000, 1000]");
             }
         }
+        let fractions = [
+            ("temperature_noise", self.temperature_noise),
+            ("coastal_current_strength", self.coastal_current_strength),
+        ];
+        for (name, value) in fractions {
+            if !(0.0..=1.0).contains(&value) {
+                return invalid(name, "must be in [0, 1]");
+            }
+        }
         let non_negative = [
             ("seasonal_amplitude", self.seasonal_amplitude),
             ("wind_terrain_deflection", self.wind_terrain_deflection),
+            ("elevation_lapse", self.elevation_lapse),
+            ("rain_shadow_strength", self.rain_shadow_strength),
+            ("evaporation_rate", self.evaporation_rate),
         ];
         for (name, value) in non_negative {
             if !(0.0..=MAX_PARAMETER).contains(&value) {
                 return invalid(name, "must be in [0, 1000]");
+            }
+        }
+        let distances = [
+            ("current_mixing_distance", self.current_mixing_distance),
+            ("rain_distance", self.rain_distance),
+        ];
+        for (name, value) in distances {
+            if !(0.001..=MAX_PARAMETER).contains(&value) {
+                return invalid(name, "must be in [0.001, 1000]");
             }
         }
         Ok(())
@@ -93,6 +148,10 @@ pub struct ClimateLayer {
     cell_seasonal_range: Vec<f32>,
     cell_wind: Vec<Vec3>,
     cell_current: Vec<Vec3>,
+    cell_temperature: Vec<f32>,
+    cell_humidity: Vec<f32>,
+    cell_precipitation: Vec<f32>,
+    cell_evaporation: Vec<f32>,
 }
 
 impl ClimateLayer {
@@ -106,7 +165,7 @@ impl ClimateLayer {
         graph: &WorldGraph,
         elevation: &ElevationLayer,
         config: &ClimateConfig,
-        _seed: u64,
+        seed: u64,
     ) -> Result<Self, WorldgenError> {
         config.validate()?;
         if elevation.cell_elevation().len() != graph.cell_count() as usize {
@@ -142,11 +201,34 @@ impl ClimateLayer {
         let cell_wind = wind::winds(graph, config, &latitude, &land_height);
         let cell_current =
             current::currents(graph, &latitude, &cell_wind, elevation.cell_is_ocean());
+        let mut rng = Pcg64::seed_from_u64(seed::sub_seed(seed, seed::CLIMATE));
+        let is_ocean = elevation.cell_is_ocean();
+        let cell_temperature = temperature::temperatures(
+            graph,
+            config,
+            &latitude,
+            &land_height,
+            is_ocean,
+            (&cell_wind, &cell_current),
+            rng.next_u32(),
+        );
+        let moisture = humidity::moisture(
+            graph,
+            config,
+            &cell_temperature,
+            &land_height,
+            is_ocean,
+            &cell_wind,
+        );
         Ok(Self {
             cell_insolation,
             cell_seasonal_range,
             cell_wind,
             cell_current,
+            cell_temperature,
+            cell_humidity: moisture.humidity,
+            cell_precipitation: moisture.precipitation,
+            cell_evaporation: moisture.evaporation,
         })
     }
 
@@ -170,4 +252,70 @@ impl ClimateLayer {
     pub fn cell_current(&self) -> &[Vec3] {
         &self.cell_current
     }
+
+    /// Mean temperature of each cell, in °C.
+    pub fn cell_temperature(&self) -> &[f32] {
+        &self.cell_temperature
+    }
+
+    /// Moisture carried by the air over each cell, in units of the capacity of the warmest air.
+    pub fn cell_humidity(&self) -> &[f32] {
+        &self.cell_humidity
+    }
+
+    /// Precipitation of each cell, per unit area, in the units of
+    /// [`cell_evaporation`](Self::cell_evaporation).
+    pub fn cell_precipitation(&self) -> &[f32] {
+        &self.cell_precipitation
+    }
+
+    /// Evaporation of each cell, per unit area: actual over the ocean, potential evaporation
+    /// of open water elsewhere. Over the whole planet, precipitation equals ocean evaporation.
+    pub fn cell_evaporation(&self) -> &[f32] {
+        &self.cell_evaporation
+    }
+}
+
+/// Steady state of a field carried by `velocity`, with upwind finite volumes: the flux from `i`
+/// to `j` is `l_ij * max(0, v_i · û_ij)`. `update(i, inflow, incoming, outgoing)` returns the
+/// value of cell `i` from the carried inflow `sum_j q_j F_ji` and the total fluxes in and out
+/// of it; it must include a positive sink for the sweeps to converge.
+fn advect(
+    graph: &WorldGraph,
+    velocity: &[Vec3],
+    mut update: impl FnMut(usize, f32, f32, f32) -> f32,
+) -> Vec<f32> {
+    let edges = graph.topology().edges();
+    let cell_count = graph.cell_count() as usize;
+    let mut flux = vec![0.0f32; graph.edge_distance().len()];
+    let mut outflow = vec![0.0f32; cell_count];
+    for (i, out) in outflow.iter_mut().enumerate() {
+        for (edge, _) in graph.neighbors(CellId(i as u32)) {
+            let f = graph.edge_shared_length()[edge.id()]
+                * velocity[i].dot(graph.edge_direction()[edge.id()]).max(0.0);
+            flux[edge.id()] = f;
+            *out += f;
+        }
+    }
+    let mut value = vec![0.0f32; cell_count];
+    for _ in 0..MAX_SWEEPS {
+        let mut converged = true;
+        for i in 0..cell_count {
+            let (mut inflow, mut incoming) = (0.0, 0.0);
+            for (edge, j) in graph.neighbors(CellId(i as u32)) {
+                let twin = edges.twin(edge).expect("the graph is undirected");
+                inflow += value[j.0 as usize] * flux[twin.id()];
+                incoming += flux[twin.id()];
+            }
+            let next = update(i, inflow, incoming, outflow[i]);
+            if (next - value[i]).abs() > 1e-5 * (1.0 + next.abs()) {
+                converged = false;
+            }
+            value[i] = next;
+        }
+        if converged {
+            break;
+        }
+    }
+    value
 }
