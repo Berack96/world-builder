@@ -215,7 +215,7 @@ To support both the `jitter > 0` presets and the `Voronoi*` topologies without d
 
 ### Stage 5: Hydrology (`hydrology/`)
 
-* **Resolution of Local Minima (`cycles.rs`):** **Priority-Flood** on the graph with `bergraph`'s `PriorityFlood`, seeded from the ocean cells, with elevation as priority and ties broken by the lower `CellId` for full determinism. A depression becomes a real lake (endorheic or overflowing) or is filled as spurious according to the water balance of its basin: inflow from the precipitation of Stage 4 versus evaporation over the lake surface. If the world has no ocean, the lowest cell seeds the flood.
+* **Resolution of Local Minima (`flood.rs`):** **Priority-Flood** on the graph with `bergraph`'s `PriorityFlood`, seeded from the ocean cells, with elevation as priority and ties broken by the lower `CellId` for full determinism. A depression becomes a real lake (endorheic or overflowing) or is filled as spurious according to the water balance of its basin: inflow from the precipitation of Stage 4 versus evaporation over the lake surface. If the world has no ocean, the lowest cell seeds the flood.
 * **Drainage and Discharge (`flow.rs`):** Every emerged cell drains towards the cell that flooded it (the `from` of the Priority-Flood), stored as `downstream: Option<EdgeId>`; reversing the flood order accumulates the discharge weighted by the area $A_i$ and the local precipitation. A cell is a river from the first cell above the discharge threshold whose elevation reaches the minimum source elevation, down to the mouth; Strahler order on the resulting forest.
 * **Lakes (`chain.rs`):** A lake is a connected set of flooded cells at the same water level, stored as a per-cell lake id and water level, not as links between cells. Lakes with no river in or out are removed. Thin arms of a lake become rivers: the core is the set of lake cells on a cycle of the lake component (edges that are not `bergraph` `Bridges`), the arms hanging off it by bridges are straightened into descending river paths when they have both an inflow and an outflow.
 * **Outlet Carving and Smoothing (`carve.rs`, `smooth.rs`):** Spurious depressions get a descending channel carved from their spill point (Barnes et al. 2014, priority-flood "by carving"), with a maximum drop per cell so it does not cut through real coastal relief, and never below sea level. A smoothing pass lowers the residual lakes and their river network by an amount that decreases with the distance from the lake. Drainage and lakes are recomputed after each of the two passes.
@@ -321,6 +321,7 @@ Phases 1-5 build the whole pipeline on `GoldbergSphere`, the topology CivGame al
 
 ### Phase 2: Tectonics and Elevation
 
+* [ ] Read Viitanen's thesis and the description of the `plate-tectonics` algorithm (§5), without its source code: how plates interact and how mountain ranges and trenches form. Only each plate's general direction of motion is modeled.
 * [ ] Implement `tectonics/partition.rs` (plate growth weighted by continuous noise on the topology).
 * [ ] Implement the tangential velocity field per plate (Euler rotations for spheres, tangent vectors for planes/tori/rings).
 * [ ] Implement `tectonics/boundaries.rs` and `tectonics/uplift.rs` (convergence, subduction, rifting, strike-slip and geodesic decay).
@@ -334,7 +335,7 @@ Phases 1-5 build the whole pipeline on `GoldbergSphere`, the topology CivGame al
 
 ### Phase 4: Hydrology, Biomes and Regions
 
-* [ ] Implement `hydrology/cycles.rs` (deterministic *Priority-Flood* through `bergraph` and lake water balance).
+* [ ] Implement `hydrology/flood.rs` (deterministic *Priority-Flood* through `bergraph` and lake water balance).
 * [ ] Implement `hydrology/flow.rs` and `hydrology/chain.rs` (discharge accumulation weighted by $A_i$, river visibility, lakes and the straightening of their arms).
 * [ ] Implement `hydrology/carve.rs` and `hydrology/smooth.rs` (outlet carving and residual lake smoothing), followed by the climate update.
 * [ ] Implement `biome.rs` (default table, replaceable) and `region.rs` (geographic region segmentation).
