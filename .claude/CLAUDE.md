@@ -16,7 +16,7 @@ Code, comments, docstrings, CLI help, commit messages, PR titles and description
 - **Bare minimum**: of what was asked, implement the smallest version that works; bugs found along the way are reported at the end of the work, not fixed on your own initiative. Before declaring done, self-check the diff with the `minimal-diff` skill.
 - **Do not be minimal on**: input validation at trust boundaries, error handling that prevents data loss, security measures, basic accessibility, anything explicitly requested.
 - **Autonomy**: proceed without asking for confirmation on code changes; ask only if two readings of the task lead to substantially different work.
-- **Git**: do not commit or push unless explicitly asked. The main branch is `main` and work happens on dedicated branches merged via PR. Commits and PR titles follow Conventional Commits: types `feat`, `fix`, `refactor`, `docs`, `test`, `chore`, `ci`; scope, mandatory in PR titles, `<scope-1>`, `<scope-2>`.
+- **Git**: do not commit or push unless explicitly asked. The main branch is `main` and work happens on dedicated branches merged via PR. Commits and PR titles follow Conventional Commits: types `feat`, `fix`, `refactor`, `docs`, `test`, `chore`, `ci`; scope, mandatory in PR titles, `crate`, `graph`, `tectonics`, `elevation`, `climate`, `hydrology`, `biome`, `region`, `placement`, `spec`.
 
 ### When a new feature is requested
 
@@ -27,7 +27,7 @@ When committed work is explicitly requested (a feature, a fix, or other work str
 The [README.md](../README.md) at the root is the source of general knowledge about the repository (structure, setup, workflow), while the product info of each project lives **only** in its README. When you need to understand *what* a project does or *why*, read its README (and the code), not this file.
 
 Projects in the repository:
-- **`<project>`**: <what it does, in one line>.
+- **`world-builder`** (root crate): deterministic planet generation library on a metric graph built with `bergraph`.
 
 This CLAUDE.md is only an operational map to find your way around: where things are, how to run them, which constraints to respect.
 
@@ -38,11 +38,13 @@ This CLAUDE.md is only an operational map to find your way around: where things 
 ## Commands
 
 ```bash
-<command>                         # <what it does>
+mise run lint                     # cargo fmt + clippy (-D warnings), default and all features
+mise run test                     # cargo test, default and all features
 ```
 
-**Tests**: <how to run them>. Do not invent test commands beyond these.
+**Tests**: `mise run test`, or `cargo test <name>` for a single test. Do not invent test commands beyond these.
 
 ## Architecture
 
-<Structure of the repository and constraints that cannot be inferred from the code.>
+- `docs/specification.md` is the plan: architecture, algorithms, determinism rules and the roadmap (§8). Before implementing a module, compare its CivGame and worldengine counterparts as its §9 requires.
+- Determinism is bit-for-bit across platforms: transcendental functions from `libm` (and `glam` with its `libm` feature), never `std`; no `HashMap`/`HashSet`; float sorting with `total_cmp` and the cell id as tie-breaker.
