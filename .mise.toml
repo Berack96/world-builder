@@ -5,11 +5,7 @@
 min_version = "2026.10.9"
 
 [tools]
-# Examples: versions always pinned, so that local and CI use the same ones.
-# rust = { version = "1.99.1", components = "rustfmt,clippy" }
-# uv = "0.10.12"
-# node = "24.11.0"
-# "github:Berack96/env-sync" = "0.1.0"
+rust = { version = "1.99.1", components = "rustfmt,clippy" }
 
 # [env]
 # Load .env into the environment of the mise commands; with env-sync, `setup` aligns it with .env.example.
@@ -25,19 +21,22 @@ description = "Configure git for the project (rules and hooks from .gitconfig)"
 run = [
     "git config --local include.path ../.gitconfig",
     # "env-sync",
-    "echo '✅ Setup done. Add the setup steps of the project here (dependencies, .env, ...).'",
 ]
 
-# The tasks below are placeholders: the pre-commit hook and CI (.github/workflows/pr.yml) use them.
+# The pre-commit hook and CI (.github/workflows/pr.yml) use the tasks below.
 [tasks.lint]
 description = "Format the code and check it with the linters"
-run = "echo 'No linter configured: edit the lint task in .mise.toml'"
+run = [
+    "cargo fmt",
+    "cargo clippy --all-targets -- -D warnings",
+    "cargo clippy --all-targets --all-features -- -D warnings",
+]
 
 [tasks."lint:check"]
 description = "Check that the code is formatted, without modifying files (used by the pre-commit hook)"
 hide = true
-run = "echo 'No format check configured: edit the lint:check task in .mise.toml'"
+run = "cargo fmt --check"
 
 [tasks.test]
 description = "Run the tests"
-run = "echo 'No tests configured: edit the test task in .mise.toml'"
+run = ["cargo test", "cargo test --all-features"]
