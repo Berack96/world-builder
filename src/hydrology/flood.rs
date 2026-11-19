@@ -19,6 +19,8 @@ pub(super) struct Drainage {
     pub(super) lake: Vec<u32>,
     /// Water level of each lake.
     pub(super) lake_level: Vec<f32>,
+    /// Cells on a river or a lake the river crosses.
+    pub(super) visible: Vec<bool>,
 }
 
 /// What the water balance makes of a depression.
@@ -186,6 +188,7 @@ pub(super) fn drain(graph: &WorldGraph, elevation: &[f32], water: &Water) -> Dra
             down,
             lake,
             lake_level,
+            visible,
         };
     }
 }

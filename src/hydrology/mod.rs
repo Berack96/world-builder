@@ -1,6 +1,7 @@
 //! Hydrology: depressions kept as lakes or filled by their water balance, drainage towards the
-//! ocean, discharge, rivers and their Strahler order.
+//! ocean, discharge, rivers and their Strahler order, lake arms straightened into rivers.
 
+mod chain;
 mod flood;
 mod flow;
 
@@ -154,8 +155,9 @@ impl HydrologyLayer {
             min_source: config.river_source_min_elevation,
         };
 
-        let cell_elevation = elevation.cell_elevation().to_vec();
-        let drainage = flood::drain(graph, &cell_elevation, &water);
+        let mut cell_elevation = elevation.cell_elevation().to_vec();
+        let mut drainage = flood::drain(graph, &cell_elevation, &water);
+        chain::straighten(graph, &mut cell_elevation, &mut drainage, is_ocean);
         Ok(Self::finish(graph, cell_elevation, drainage, &water))
     }
 
