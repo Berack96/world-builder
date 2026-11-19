@@ -334,9 +334,9 @@ Phases 1-5 build the whole pipeline on `GoldbergSphere`, the topology CivGame al
 
 ### Phase 4: Hydrology, Biomes and Regions
 
-* [ ] Implement `hydrology/flood.rs` (deterministic *Priority-Flood* through `bergraph` and lake water balance, calibrating Stage 4's evaporation over land, which is the potential evaporation of open water).
-* [ ] Implement `hydrology/flow.rs` and `hydrology/chain.rs` (discharge accumulation weighted by $A_i$, river visibility, lakes and the straightening of their arms).
-* [ ] Implement `hydrology/carve.rs` and `hydrology/smooth.rs` (outlet carving and residual lake smoothing), followed by the climate update.
+* [x] Implement `hydrology/flood.rs` (deterministic *Priority-Flood* through `bergraph` and lake water balance, calibrating Stage 4's evaporation over land, which is the potential evaporation of open water).
+* [x] Implement `hydrology/flow.rs` and `hydrology/chain.rs` (discharge accumulation weighted by $A_i$, river visibility, lakes and the straightening of their arms).
+* [x] Implement `hydrology/carve.rs` and `hydrology/smooth.rs` (outlet carving and residual lake smoothing), followed by the climate update.
 * [ ] Implement `biome.rs` (default table, replaceable) and `region.rs` (geographic region segmentation).
 
 ### Phase 5: Placement Helpers and Validation
