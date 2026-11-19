@@ -10,7 +10,7 @@ use rand_core::SeedableRng;
 use rand_pcg::Pcg64;
 use serde::{Deserialize, Serialize};
 
-use crate::{CellId, WorldGraph, WorldgenError, seed};
+use crate::{CellId, Tessellation, WorldGraph, WorldgenError, seed};
 
 /// Upper bound of the numeric parameters: larger noise frequencies overflow the noise lattice.
 pub(crate) const MAX_PARAMETER: f32 = 1000.0;
@@ -163,12 +163,24 @@ impl TectonicsLayer {
     ///
     /// # Errors
     ///
-    /// [`WorldgenError::InvalidParameter`] if `config` is out of range.
+    /// [`WorldgenError::InvalidParameter`] if `config` is out of range or `graph` is not a
+    /// sphere: plate motion on planes, tori and rings is not modeled yet.
     pub fn generate(
         graph: &WorldGraph,
         config: &TectonicsConfig,
         seed: u64,
     ) -> Result<Self, WorldgenError> {
+        if !matches!(
+            graph.tessellation(),
+            Tessellation::GoldbergSphere { .. }
+                | Tessellation::QuadSphere { .. }
+                | Tessellation::VoronoiSphere { .. }
+        ) {
+            return Err(WorldgenError::InvalidParameter {
+                name: "tessellation",
+                reason: "tectonics supports only spherical topologies",
+            });
+        }
         config.validate(graph.cell_count())?;
         let mut rng = Pcg64::seed_from_u64(seed::sub_seed(seed, seed::TECTONICS));
 

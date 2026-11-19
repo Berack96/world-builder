@@ -2,13 +2,14 @@
 //! polygons for rendering.
 
 mod dual;
+mod flat;
 mod goldberg;
 mod icosphere;
 
 use bergraph::graph_edges::{AdjCsr, GraphEdgeStorage};
 use bergraph::graph_view::GraphView;
 use bergraph::{Graph, GraphBuilder, VertexId};
-use glam::{DVec3, Vec3};
+use glam::{DVec2, DVec3, Vec3};
 use serde::{Deserialize, Serialize};
 
 use crate::WorldgenError;
@@ -71,6 +72,10 @@ pub enum Tessellation {
         max_cells: usize,
         /// Width of the ring over its circumference.
         width_ratio: f32,
+        /// How far beyond `y = ±1` the borders may go before the rows are squashed to stay
+        /// within `±(1 + overshoot)`: below that the hexagons are regular. Rings that would
+        /// need their rows squashed below 0.6 of the regular spacing are rejected.
+        overshoot: f32,
         /// Perturbation of the generators, as a fraction of the mean cell distance.
         jitter: f32,
     },
@@ -190,18 +195,109 @@ impl WorldGraph {
         seed: u64,
         lloyd_iterations: Option<u32>,
     ) -> Result<Self, WorldgenError> {
-        let Tessellation::GoldbergSphere { max_cells, jitter } = tessellation else {
-            return Err(WorldgenError::InvalidParameter {
-                name: "tessellation",
-                reason: "only GoldbergSphere is implemented",
-            });
-        };
-        if !(0.0..0.5).contains(&jitter) {
-            return Err(WorldgenError::InvalidParameter {
+        let check_jitter = |jitter: f32| match (0.0..0.5).contains(&jitter) {
+            true => Ok(f64::from(jitter)),
+            false => Err(WorldgenError::InvalidParameter {
                 name: "jitter",
                 reason: "must be in [0.0, 0.5)",
-            });
-        }
+            }),
+        };
+        let check_ratio = |name, ratio: f32| match ratio.is_finite() && ratio > 0.0 {
+            true => Ok(f64::from(ratio)),
+            false => Err(WorldgenError::InvalidParameter {
+                name,
+                reason: "must be finite and positive",
+            }),
+        };
+        let lloyd = |jitter: f64| lloyd_iterations.unwrap_or(u32::from(jitter > 0.0));
+        let sqrt_3 = 3f64.sqrt();
+        let (max_cells, jitter) = match tessellation {
+            Tessellation::GoldbergSphere { max_cells, jitter } => (max_cells, jitter),
+            Tessellation::PlanarHex {
+                max_cells,
+                aspect_ratio,
+                jitter,
+            } => {
+                let a = check_ratio("aspect_ratio", aspect_ratio)?;
+                let jitter = check_jitter(jitter)?;
+                let (columns, rows) = flat::grid_size(max_cells, a * sqrt_3 / 2.0, 1, (2, 2))?;
+                let step = DVec2::new(2.0 * a / (columns as f64 - 0.5), 2.0 / (rows - 1) as f64);
+                let mesh = flat::hex(
+                    columns,
+                    rows,
+                    step,
+                    DVec2::ZERO,
+                    jitter,
+                    seed,
+                    lloyd(jitter),
+                )?;
+                return Self::from_flat(tessellation, mesh, flat::Surface::Plane);
+            }
+            Tessellation::PlanarSquare {
+                max_cells,
+                aspect_ratio,
+            } => {
+                let a = check_ratio("aspect_ratio", aspect_ratio)?;
+                let (columns, rows) = flat::grid_size(max_cells, a, 1, (2, 2))?;
+                let mesh = flat::square(columns, rows, a);
+                return Self::from_flat(tessellation, mesh, flat::Surface::Plane);
+            }
+            Tessellation::TorusHex {
+                max_cells,
+                aspect_ratio,
+                jitter,
+            } => {
+                let a = check_ratio("aspect_ratio", aspect_ratio)?;
+                let jitter = check_jitter(jitter)?;
+                let (columns, rows) = flat::grid_size(max_cells, a * sqrt_3 / 2.0, 2, (4, 4))?;
+                let period = DVec2::new(2.0 * a, 2.0);
+                let step = period / DVec2::new(columns as f64, rows as f64);
+                let mesh = flat::hex(columns, rows, step, period, jitter, seed, lloyd(jitter))?;
+                return Self::from_flat(tessellation, mesh, flat::Surface::Torus);
+            }
+            Tessellation::RingHex {
+                max_cells,
+                width_ratio,
+                overshoot,
+                jitter,
+            } => {
+                let width_ratio = check_ratio("width_ratio", width_ratio)?;
+                if !(overshoot.is_finite() && overshoot >= 0.0) {
+                    return Err(WorldgenError::InvalidParameter {
+                        name: "overshoot",
+                        reason: "must be finite and non-negative",
+                    });
+                }
+                let jitter = check_jitter(jitter)?;
+                // Regular hexagons: the width is (rows - 1) row steps, the circumference
+                // `columns` column steps.
+                let ratio = sqrt_3 / (2.0 * width_ratio);
+                let (columns, rows) = flat::grid_size(max_cells, ratio, 1, (3, 2))?;
+                let side = core::f64::consts::TAU / columns as f64;
+                let y_limit = 1.0 + f64::from(overshoot);
+                let y_regular = (rows - 1) as f64 * side * sqrt_3 / 4.0;
+                // Below 1/sqrt(3) of the regular spacing the hexagonal triangles stop being
+                // Delaunay; 0.6 keeps a margin.
+                if y_limit < 0.6 * y_regular {
+                    return Err(WorldgenError::InvalidParameter {
+                        name: "width_ratio",
+                        reason: "too wide for the ring to fit within 1 + overshoot",
+                    });
+                }
+                let y_max = y_regular.min(y_limit);
+                let step = DVec2::new(side, 2.0 * y_max / (rows - 1) as f64);
+                let period = DVec2::new(core::f64::consts::TAU, 0.0);
+                let mesh = flat::hex(columns, rows, step, period, jitter, seed, lloyd(jitter))?;
+                return Self::from_flat(tessellation, mesh, flat::Surface::Ring { y_max });
+            }
+            _ => {
+                return Err(WorldgenError::InvalidParameter {
+                    name: "tessellation",
+                    reason: "not implemented yet",
+                });
+            }
+        };
+        check_jitter(jitter)?;
         if max_cells < 12 {
             return Err(WorldgenError::InvalidParameter {
                 name: "max_cells",
@@ -342,6 +438,126 @@ impl WorldGraph {
         Ok(graph)
     }
 
+    /// Graph of a flat grid embedded in `surface`, renumbered along a Z-order curve.
+    fn from_flat(
+        tessellation: Tessellation,
+        mesh: flat::Flat,
+        surface: flat::Surface,
+    ) -> Result<Self, WorldgenError> {
+        let mesh = flat::z_order(mesh);
+        let edges: Vec<_> = mesh
+            .edges
+            .iter()
+            .map(|e| {
+                (
+                    VertexId::new(e[0] as usize),
+                    VertexId::new(e[1] as usize),
+                    (),
+                )
+            })
+            .collect();
+        let (topology, _) = GraphBuilder::new()
+            .with_vertices(vec![(); mesh.points.len()])
+            .build_csr_undirected::<u32>(&edges)
+            .map_err(|_| WorldgenError::InvalidParameter {
+                name: "max_cells",
+                reason: "too many cells",
+            })?;
+
+        // Undirected edge of each pair of cells, looked up by binary search.
+        let mut pairs: Vec<((u32, u32), usize)> = mesh
+            .edges
+            .iter()
+            .enumerate()
+            .flat_map(|(k, e)| [((e[0], e[1]), k), ((e[1], e[0]), k)])
+            .collect();
+        pairs.sort_unstable();
+        let offset = |from: DVec2, to: DVec2| flat::wrap(to - from, mesh.period);
+
+        let half_edges = 2 * edges.len();
+        let mut edge_distance = vec![0.0; half_edges];
+        let mut edge_shared_length = vec![0.0; half_edges];
+        let mut edge_direction = vec![Vec3::ZERO; half_edges];
+        for (i, &p) in mesh.points.iter().enumerate() {
+            let (du, dv) = surface.axes(p);
+            for edge in topology.edges().of(VertexId::new(i)) {
+                let j = edge.to.id();
+                let k = pairs
+                    .binary_search_by_key(&(i as u32, j as u32), |&(pair, _)| pair)
+                    .map_err(|_| WorldgenError::DegenerateMesh("an edge has no shared side"))?;
+                let [_, _, x, y] = mesh.edges[pairs[k].1];
+                let delta = offset(p, mesh.points[j]);
+                let e = edge.key.id();
+                edge_distance[e] = delta.length() as f32;
+                edge_shared_length[e] =
+                    offset(mesh.corners[x as usize], mesh.corners[y as usize]).length() as f32;
+                edge_direction[e] = (delta.x * du + delta.y * dv).normalize().as_vec3();
+            }
+        }
+
+        let n = mesh.points.len();
+        let mut cell_area = Vec::with_capacity(n);
+        let mut cell_normal = Vec::with_capacity(n);
+        let mut cell_tangent_east = Vec::with_capacity(n);
+        let mut cell_tangent_north = Vec::with_capacity(n);
+        let mut cell_polygon_offsets = Vec::with_capacity(n + 1);
+        let mut cell_polygon_vertices = Vec::with_capacity(n * 6);
+        cell_polygon_offsets.push(0);
+        for (i, (&p, polygon)) in mesh.points.iter().zip(&mesh.polygons).enumerate() {
+            let corner = |k: usize| offset(p, mesh.corners[polygon[k % polygon.len()] as usize]);
+            // Border points can lie on their own polygon, so only the corners turn strictly.
+            let convex = (0..polygon.len()).all(|k| {
+                let (a, b, c) = (corner(k), corner(k + 1), corner(k + 2));
+                (b - a).perp_dot(c - b) > 0.0 && a.perp_dot(b) >= 0.0
+            });
+            if !convex {
+                return Err(WorldgenError::DegenerateMesh(
+                    "a cell polygon is not convex",
+                ));
+            }
+            cell_area.push(flat::area_and_centroid(&mesh, i).0 as f32);
+            let (east, north) = surface.basis(p);
+            cell_normal.push(east.cross(north).as_vec3());
+            cell_tangent_east.push(east.as_vec3());
+            cell_tangent_north.push(north.as_vec3());
+            cell_polygon_vertices.extend_from_slice(polygon);
+            cell_polygon_offsets.push(cell_polygon_vertices.len() as u32);
+        }
+
+        let graph = Self {
+            tessellation,
+            cell_count: n as u32,
+            topology,
+            edge_distance,
+            edge_shared_length,
+            edge_direction,
+            cell_position: mesh
+                .points
+                .iter()
+                .map(|&p| surface.position(p).as_vec3())
+                .collect(),
+            cell_normal,
+            cell_tangent_east,
+            cell_tangent_north,
+            cell_area,
+            cell_latitude: mesh
+                .points
+                .iter()
+                .map(|&p| surface.latitude(p) as f32)
+                .collect(),
+            cell_is_boundary: mesh.boundary,
+            dual_vertices: mesh
+                .corners
+                .iter()
+                .map(|&c| surface.position(c).as_vec3())
+                .collect(),
+            cell_polygon_offsets,
+            cell_polygon_vertices,
+        };
+        graph.check()?;
+        Ok(graph)
+    }
+
     /// Checks array lengths, indices, finite values and the strict positivity of areas,
     /// distances and sides.
     fn check(&self) -> Result<(), WorldgenError> {
@@ -458,7 +674,8 @@ impl WorldGraph {
         &self.cell_position
     }
 
-    /// Outward unit surface normal of each cell.
+    /// Unit surface normal of each cell, `east x north`: outward on the sphere, `+Z` on the
+    /// plane and torus, towards the axis on the ring.
     pub fn cell_normal(&self) -> &[Vec3] {
         &self.cell_normal
     }
@@ -488,7 +705,8 @@ impl WorldGraph {
         &self.cell_is_boundary
     }
 
-    /// Corners of the cell polygons.
+    /// Corners of the cell polygons. On the torus they are wrapped into the domain, so a
+    /// polygon across a seam needs its corners unwrapped around its cell position.
     pub fn dual_vertices(&self) -> &[Vec3] {
         &self.dual_vertices
     }
