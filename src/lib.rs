@@ -8,6 +8,7 @@ mod error;
 mod graph;
 pub mod placement;
 mod quantile;
+mod sample;
 mod seed;
 mod tectonics;
 
