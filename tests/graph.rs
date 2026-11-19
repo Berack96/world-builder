@@ -574,8 +574,10 @@ fn torus_latitude_and_north_are_cyclic() {
         let v = graph.cell_position()[i].y;
         let latitude = graph.cell_latitude()[i];
         assert!((latitude - (std::f32::consts::PI * v).cos()).abs() < 1e-5);
-        // A small step north raises the latitude, except on the pole rows.
+        // A small step north raises the latitude, except on the pole rows, which keep the
+        // unflipped basis.
         if (std::f32::consts::PI * v).sin().abs() < 1e-3 {
+            assert_eq!(graph.cell_tangent_east()[i], Vec3::X);
             continue;
         }
         let north = graph.cell_tangent_north()[i].y;

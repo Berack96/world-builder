@@ -21,6 +21,9 @@ pub(super) struct Flat {
     pub edges: Vec<[u32; 4]>,
 }
 
+/// Distance in `v` within which a torus cell lies on a pole row.
+const POLE_ROW: f64 = 1e-9;
+
 /// Surface the parametric coordinates are embedded in.
 #[derive(Clone, Copy)]
 pub(super) enum Surface {
@@ -53,8 +56,9 @@ impl Surface {
     pub fn basis(self, p: DVec2) -> (DVec3, DVec3) {
         let (u, v) = self.axes(p);
         match self {
-            // North points towards increasing latitude, so it flips where v is in (0, 1).
-            Self::Torus if p.y > 0.0 && p.y < 1.0 => (-u, -v),
+            // North points towards increasing latitude, so it flips where v is in (0, 1); the
+            // pole rows, within rounding of v = 0 and v = 1, keep the unflipped fallback.
+            Self::Torus if p.y > POLE_ROW && p.y < 1.0 - POLE_ROW => (-u, -v),
             _ => (u, v),
         }
     }
