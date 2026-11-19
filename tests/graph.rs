@@ -535,6 +535,19 @@ fn ring_hexagons_are_regular_until_the_borders_pass_the_overshoot() {
     assert!(y_max < 1.0 && spread < 1.0 + 1e-3);
     let (y_max, spread) = extent(&ring(0.5));
     assert!((y_max - 1.2).abs() < 1e-5 && spread > 1.05);
+    let too_wide = Tessellation::RingHex {
+        max_cells: 2000,
+        width_ratio: 1.0,
+        overshoot: 0.2,
+        jitter: 0.0,
+    };
+    assert!(matches!(
+        WorldGraph::new(too_wide, 0, None),
+        Err(WorldgenError::InvalidParameter {
+            name: "width_ratio",
+            ..
+        })
+    ));
 }
 
 #[test]

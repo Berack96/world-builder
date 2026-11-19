@@ -57,7 +57,7 @@ impl Surface {
         let (u, v) = self.axes(p);
         match self {
             // North points towards increasing latitude, so it flips where v is in (0, 1); the
-            // pole rows, within rounding of v = 0 and v = 1, keep the unflipped fallback.
+            // pole rows, within rounding of v = 0 and v = ±1, keep the unflipped fallback.
             Self::Torus if p.y > POLE_ROW && p.y < 1.0 - POLE_ROW => (-u, -v),
             _ => (u, v),
         }

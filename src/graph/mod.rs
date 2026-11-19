@@ -73,7 +73,8 @@ pub enum Tessellation {
         /// Width of the ring over its circumference.
         width_ratio: f32,
         /// How far beyond `y = ±1` the borders may go before the rows are squashed to stay
-        /// within `±(1 + overshoot)`: below that the hexagons are regular.
+        /// within `±(1 + overshoot)`: below that the hexagons are regular. Rings that would
+        /// need their rows squashed below 0.6 of the regular spacing are rejected.
         overshoot: f32,
         /// Perturbation of the generators, as a fraction of the mean cell distance.
         jitter: f32,
@@ -274,7 +275,16 @@ impl WorldGraph {
                 let (columns, rows) = flat::grid_size(max_cells, ratio, 1, (3, 2))?;
                 let side = core::f64::consts::TAU / columns as f64;
                 let y_limit = 1.0 + f64::from(overshoot);
-                let y_max = ((rows - 1) as f64 * side * sqrt_3 / 4.0).min(y_limit);
+                let y_regular = (rows - 1) as f64 * side * sqrt_3 / 4.0;
+                // Below 1/sqrt(3) of the regular spacing the hexagonal triangles stop being
+                // Delaunay; 0.6 keeps a margin.
+                if y_limit < 0.6 * y_regular {
+                    return Err(WorldgenError::InvalidParameter {
+                        name: "width_ratio",
+                        reason: "too wide for the ring to fit within 1 + overshoot",
+                    });
+                }
+                let y_max = y_regular.min(y_limit);
                 let step = DVec2::new(side, 2.0 * y_max / (rows - 1) as f64);
                 let period = DVec2::new(core::f64::consts::TAU, 0.0);
                 let mesh = flat::hex(columns, rows, step, period, jitter, seed, lloyd(jitter))?;
