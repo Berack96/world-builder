@@ -43,7 +43,8 @@ pub struct HydrologyConfig {
 impl Default for HydrologyConfig {
     fn default() -> Self {
         Self {
-            river_threshold: 0.03,
+            // Matches CivGame's river density at its resolution; its 40 cells would be 0.03.
+            river_threshold: 0.015,
             river_source_min_elevation: 5.0 / 127.0,
             lake_evaporation_ratio: 1.5,
             carve_max_drop: 5.0 / 127.0,
