@@ -1,9 +1,12 @@
 //! Hydrology: depressions kept as lakes or filled by their water balance, drainage towards the
-//! ocean, discharge, rivers and their Strahler order, lake arms straightened into rivers.
+//! ocean, discharge, rivers and their Strahler order, lake arms straightened into rivers, and
+//! outlets carved through spurious depressions.
 
+mod carve;
 mod chain;
 mod flood;
 mod flow;
+mod smooth;
 
 use bergraph::graph_visit::ConnectedComponents;
 use serde::{Deserialize, Serialize};
@@ -28,6 +31,13 @@ pub struct HydrologyConfig {
     /// Mean evaporation of a lake surface over land, as a multiple of the mean precipitation
     /// over land: scales the climate's potential evaporation in the lake water balance.
     pub lake_evaporation_ratio: f32,
+    /// Largest drop the outlet carving cuts into one cell.
+    pub carve_max_drop: f32,
+    /// How much the smoothing lowers the lakes left after carving.
+    pub smoothing_depth: f32,
+    /// Distance along rivers and lakes at which the smoothing fades out, as a multiple of the
+    /// mean edge distance.
+    pub smoothing_distance: f32,
 }
 
 impl Default for HydrologyConfig {
@@ -36,6 +46,9 @@ impl Default for HydrologyConfig {
             river_threshold: 0.03,
             river_source_min_elevation: 5.0 / 127.0,
             lake_evaporation_ratio: 1.5,
+            carve_max_drop: 5.0 / 127.0,
+            smoothing_depth: 3.0 / 127.0,
+            smoothing_distance: 3.0,
         }
     }
 }
@@ -43,8 +56,21 @@ impl Default for HydrologyConfig {
 impl HydrologyConfig {
     fn validate(&self) -> Result<(), WorldgenError> {
         let invalid = |name, reason| Err(WorldgenError::InvalidParameter { name, reason });
-        if !(0.0..=1.0).contains(&self.river_source_min_elevation) {
-            return invalid("river_source_min_elevation", "must be in [0, 1]");
+        let elevations = [
+            (
+                "river_source_min_elevation",
+                self.river_source_min_elevation,
+            ),
+            ("carve_max_drop", self.carve_max_drop),
+            ("smoothing_depth", self.smoothing_depth),
+        ];
+        for (name, value) in elevations {
+            if !(0.0..=1.0).contains(&value) {
+                return invalid(name, "must be in [0, 1]");
+            }
+        }
+        if !(0.001..=MAX_PARAMETER).contains(&self.smoothing_distance) {
+            return invalid("smoothing_distance", "must be in [0.001, 1000]");
         }
         let non_negative = [
             ("river_threshold", self.river_threshold),
@@ -156,6 +182,22 @@ impl HydrologyLayer {
         };
 
         let mut cell_elevation = elevation.cell_elevation().to_vec();
+        let drainage = flood::drain(graph, &cell_elevation, &water);
+        carve::carve(
+            &mut cell_elevation,
+            &drainage,
+            is_ocean,
+            config.carve_max_drop,
+        );
+        let drainage = flood::drain(graph, &cell_elevation, &water);
+        let edges = graph.edge_distance();
+        let mean_edge = edges.iter().map(|&d| f64::from(d)).sum::<f64>() / edges.len() as f64;
+        let smoothing = (
+            config.smoothing_depth,
+            config.smoothing_distance * mean_edge as f32,
+            config.smoothing_distance,
+        );
+        smooth::smooth(graph, &mut cell_elevation, &drainage, is_ocean, smoothing);
         let mut drainage = flood::drain(graph, &cell_elevation, &water);
         chain::straighten(graph, &mut cell_elevation, &mut drainage, is_ocean);
         Ok(Self::finish(graph, cell_elevation, drainage, &water))

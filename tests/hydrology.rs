@@ -75,7 +75,17 @@ fn every_land_cell_drains_to_the_ocean_or_a_lake() {
             }
             assert!(down[cell].is_none(), "cell {start} drains in a cycle");
             assert!(ocean[cell] || hydrology.cell_lake()[cell].is_some());
+            if elevation.cell_elevation()[start] >= 0.0 {
+                assert!(
+                    hydrology.cell_elevation()[start] >= 0.0,
+                    "carved below sea level"
+                );
+            }
             if ocean[start] {
+                assert_eq!(
+                    hydrology.cell_elevation()[start],
+                    elevation.cell_elevation()[start]
+                );
                 assert_eq!(down[start], None);
                 assert_eq!(hydrology.cell_discharge()[start], 0.0);
             }
@@ -169,7 +179,10 @@ fn rejects_out_of_range_parameters() {
     let elevation =
         ElevationLayer::generate(&graph, &tectonics, &ElevationConfig::default(), 1).unwrap();
     let climate = ClimateLayer::generate(&graph, &elevation, &ClimateConfig::default(), 1).unwrap();
-    let cases: [fn(&mut HydrologyConfig); 4] = [
+    let cases: [fn(&mut HydrologyConfig); 7] = [
+        |c| c.carve_max_drop = 1.5,
+        |c| c.smoothing_depth = -0.1,
+        |c| c.smoothing_distance = 0.0,
         |c| c.river_threshold = -1.0,
         |c| c.river_source_min_elevation = 2.0,
         |c| c.lake_evaporation_ratio = f32::NAN,

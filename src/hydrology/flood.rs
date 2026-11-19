@@ -21,6 +21,8 @@ pub(super) struct Drainage {
     pub(super) lake_level: Vec<f32>,
     /// Cells on a river or a lake the river crosses.
     pub(super) visible: Vec<bool>,
+    /// Spill cell and lowest elevation of each depression that is not a lake.
+    pub(super) spurious: Vec<(u32, f32)>,
 }
 
 /// What the water balance makes of a depression.
@@ -176,12 +178,19 @@ pub(super) fn drain(graph: &WorldGraph, elevation: &[f32], water: &Water) -> Dra
         if new_lakes {
             continue;
         }
+        let mut spurious = Vec::new();
         for (cells, fate) in members.iter().zip(&fates) {
             if let Fate::Overflowing = fate {
                 for &i in cells {
                     lake[i as usize] = lake_level.len() as u32;
                 }
                 lake_level.push(level[cells[0] as usize]);
+            } else {
+                let floor = cells
+                    .iter()
+                    .map(|&i| elevation[i as usize])
+                    .fold(f32::INFINITY, f32::min);
+                spurious.push((down[cells[0] as usize], floor));
             }
         }
         return Drainage {
@@ -189,6 +198,7 @@ pub(super) fn drain(graph: &WorldGraph, elevation: &[f32], water: &Water) -> Dra
             lake,
             lake_level,
             visible,
+            spurious,
         };
     }
 }
