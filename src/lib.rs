@@ -3,6 +3,8 @@
 
 mod config;
 mod error;
+mod graph;
 
 pub use config::WorldgenConfig;
 pub use error::WorldgenError;
+pub use graph::{CellId, DEFAULT_JITTER, EdgeId, Tessellation, WorldGraph};

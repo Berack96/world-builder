@@ -38,8 +38,8 @@ pub struct CellId(pub u32);
 /// Dense identifier of an oriented half-edge (i -> j): its id in the `bergraph` CSR.
 pub type EdgeId = bergraph::EdgeId<u32>;
 
-/// Recommended jitter: below the worst-case threshold where Delaunay triangles can flip (≈ 0.18).
-pub const DEFAULT_JITTER: f32 = 0.15;
+/// Recommended jitter: builds a Delaunay mesh up to a million cells; from ≈ 0.15 some triangles flip.
+pub const DEFAULT_JITTER: f32 = 0.1;
 
 /// Geometrically valid topological presets (regular, jittered and free Voronoi).
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
@@ -178,7 +178,7 @@ On the torus the north vector flips across the bands $v = 0$ and $v = \pm 1$, wh
 
 To support both the `jitter > 0` presets and the `Voronoi*` topologies without distorting the physical computations, Stage 1 must respect these geometric constraints:
 
-1. **User-Controlled Perturbation (*Jitter*):** In the regular presets `jitter` is set by the user in $[0.0, 0.5)$; values outside the range are rejected by `build()`. Every initial generator point $\vec{g}_i$ is moved deterministically (with a PRNG derived from `seed` and the index) along the local tangent plane by a random vector of magnitude $\le \text{jitter} \cdot \bar{d}$ (and projected back onto $S^2$ or the cylinder for the sphere and the ring). Since the combinatorial topology stays fixed, the triangles must stay Delaunay: in the worst case (two adjacent triangles squeezed together) they can flip from $\text{jitter} \approx 0.18$, producing inverted dual sides. The recommended value is `DEFAULT_JITTER` (0.15); above $\approx 0.18$ the documentation warns that the mesh can become unstable, and `build()` returns `WorldgenError::DegenerateMesh` when the invariants of §6.2 fail, instead of a broken world.
+1. **User-Controlled Perturbation (*Jitter*):** In the regular presets `jitter` is set by the user in $[0.0, 0.5)$; values outside the range are rejected by `build()`. Every initial generator point $\vec{g}_i$ is moved deterministically (with a PRNG seeded from `seed`, drawn in generator order) along the local tangent plane by a random vector of magnitude $\le \text{jitter} \cdot \bar{d}$ (and projected back onto $S^2$ or the cylinder for the sphere and the ring). Since the combinatorial topology stays fixed, the triangles must stay Delaunay, but the more cells there are, the more likely it is that some pair of adjacent triangles flips: on the `GoldbergSphere`, `jitter = 0.15` already flips some on a million cells, while 0.12 does not. The recommended value is `DEFAULT_JITTER` (0.1); above it the documentation warns that the mesh can become unstable, and `build()` returns `WorldgenError::DegenerateMesh` when the invariants of §6.2 fail, instead of a broken world.
 2. **Blue Noise Sampling for Free Topologies (`Voronoi*`):** Generating points with pure uniform *white noise* is **forbidden**, because it produces extremely acute triangles (*sliver triangles*) with null or inverted dual sides. The initial points must be generated with **Poisson Disk Sampling** (with minimum radius $r_{\min} \approx 0.75 \sqrt{\frac{A_{\text{tot}}}{N}}$) or with a perturbed Fibonacci lattice on the sphere, followed by at least **2–4 Lloyd relaxation iterations**.
 3. **Mandatory Circumcenters (Voronoi Orthogonality):** In tessellations with `jitter > 0` or `Voronoi*`, the vertices of the dual polygons (`dual_vertices`) **must be the circumcenters** (not the barycenters) of the Delaunay triangles (spherical circumcenters $\text{norm}((\vec{p}_b - \vec{p}_a) \times (\vec{p}_c - \vec{p}_a))$ on the sphere, with the triangle oriented counterclockwise). Circumcenters guarantee that the segment joining two adjacent generators is perpendicular to the shared polygon side $l_{ij}$ ($\vec{p}_j - \vec{p}_i \perp \vec{e}_{\text{dual}}$), a condition required for the finite volume accuracy of hydrology and climate diffusion.
 4. **Triangulation Algorithms per Manifold:**
@@ -190,9 +190,9 @@ To support both the `jitter > 0` presets and the `Voronoi*` topologies without d
 
 ### Stage 1: Graph Construction and Spatial Optimization
 
-* **Regular, Jittered and Voronoi Tessellation (`graph/icosphere.rs`, `graph/voronoi.rs`, `graph/poles.rs`):** Construction of the primal and dual mesh according to the chosen `Tessellation` preset, computing areas $A_i$, distances $d_{ij}$, shared side lengths $l_{ij}$ and edge directions $\hat{u}_{ij}$ from the circumcenters. The construction runs in `f64` and stores the results in `f32` (§6.6).
-* **Lloyd Relaxation (`graph/relax.rs`):** $k$ iterations of *Lloyd relaxation* (moving each generator to the weighted centroid of its Voronoi polygon and projecting it back onto the manifold, wrapping on periodic topologies) to even out the areas $A_i$, both around the 12 pentagons of the `GoldbergSphere` and in the free `Voronoi*` meshes.
-* **Cache-Friendly Ordering (`graph/ordering.rs`):** Reordering of the `CellId`s along a space-filling curve (e.g. *Morton Z-order* or local BFS) before freezing the `WorldGraph`, so that topologically close cells are contiguous in RAM.
+* **Regular, Jittered and Voronoi Tessellation (`graph/icosphere.rs`, `graph/dual.rs`, `graph/goldberg.rs`):** Construction of the primal and dual mesh according to the chosen `Tessellation` preset, computing areas $A_i$, distances $d_{ij}$, shared side lengths $l_{ij}$ and edge directions $\hat{u}_{ij}$ from the circumcenters. The construction runs in `f64` and stores the results in `f32` (§6.6).
+* **Lloyd Relaxation (`graph/goldberg.rs`):** $k$ iterations of *Lloyd relaxation* (moving each generator to the weighted centroid of its Voronoi polygon and projecting it back onto the manifold, wrapping on periodic topologies) to even out the areas $A_i$, both around the 12 pentagons of the `GoldbergSphere` and in the free `Voronoi*` meshes.
+* **Cache-Friendly Ordering (`graph/goldberg.rs`):** Reordering of the `CellId`s along a space-filling curve (e.g. *Morton Z-order* or local BFS) before freezing the `WorldGraph`, so that topologically close cells are contiguous in RAM.
 
 ### Stage 2: Plate Tectonics (`tectonics/`)
 
@@ -245,7 +245,6 @@ When writing the Rust modules, strictly respect the following legal separation:
 * **`Mindwerks/plate-tectonics` (LGPL-3.0 License):** **Copying or translating its C++ source code is strictly forbidden**: a translation to Rust would be a derivative work and would have to be distributed under the LGPL-3.0. Its algorithm, a raster simulation where plates move and collide on a heightmap, is described in Lauri Viitanen's thesis *Physically Based Terrain Generation: Procedural Heightmap Generation Using Plate Tectonics* (2012). The algorithm and its ideas are reused, the code is not: before implementing `tectonics/` and the uplift of `elevation/`, reading the thesis and the algorithm's description is mandatory, to understand how plates interact (collision, subduction, rifting) and how mountain ranges and trenches form. The implementation is clean room: it is written from the thesis, and the C++ source is not read. The library does not simulate moving plates: it needs only each plate's general direction of motion, which decides where mountains and abysses form along the margins (§4, Stage 2).
 * **Graph Library (`bergraph`):** MIT License, compatible with distributing `world-builder` under MIT.
 * **Noise and PRNG (`noise`, `rand_pcg` - MIT/Apache-2.0):** Coherent noise (OpenSimplex 3D/4D, fBm) and the seeded PRNG.
-* **Icosphere (`hexasphere` - MIT/Apache-2.0):** Subdivided icosahedron for `GoldbergSphere`.
 * **Triangulation (`delaunator` - ISC License):** Freely usable to build the `Voronoi*` meshes on the plane, torus, ring and projected sphere.
 
 ## 6. Technical Challenges, Invariants and Code Standards
@@ -258,7 +257,7 @@ When writing the Rust modules, strictly respect the following legal separation:
 
 2. **Degenerate Circumcenters in Perturbed/Voronoi Meshes:**
    * If two Delaunay vertices are nearly collinear, the circumcenter can fall far from the triangle, producing inverted or zero-length dual sides ($l_{ij} \le 0$).
-   * *Rule:* Keep `jitter` below the documented threshold (§3.1), use only *Poisson Disk Sampling* + Lloyd relaxation on `Voronoi*` topologies, and check in the invariants that every half-edge has `edge_shared_length > 1e-6` and that the dual polygons are strictly convex and free of self-intersections; `build()` fails with `WorldgenError::DegenerateMesh` otherwise.
+   * *Rule:* Keep `jitter` below the documented threshold (§3.1), use only *Poisson Disk Sampling* + Lloyd relaxation on `Voronoi*` topologies, and check in the invariants that the triangulation is Delaunay (the far vertex of each neighboring triangle lies outside the circumcircle), that every half-edge has `edge_shared_length > 0` and that the dual polygons are strictly convex and free of self-intersections; short sides are legitimate in jittered meshes, so no absolute threshold is used; `build()` fails with `WorldgenError::DegenerateMesh` otherwise.
 
 3. **Periodic Seams (`TorusHex`, `RingHex`, `VoronoiTorus`, `VoronoiRing`):**
    * Never compute distances, directions or gradients by subtracting `cell_position[j] - cell_position[i]`. Always use `edge_distance[e.id()]`, `edge_direction[e.id()]` and the tangent vectors precomputed while building the graph.
@@ -308,11 +307,11 @@ Phases 1-5 build the whole pipeline on `GoldbergSphere`, the topology CivGame al
 
 ### Phase 1: Metric Graph (`WorldGraph`) and `GoldbergSphere`
 
-* [ ] Implement the SoA/CSR structures of `WorldGraph` (with read-only accessors) and the complete `Tessellation` enum (variants other than `GoldbergSphere` return an error until Phase 6).
-* [ ] Implement the user-set `jitter: f32` parameter (range check, `DEFAULT_JITTER`, documented instability threshold) and dual extraction through circumcenters.
-* [ ] Implement `GoldbergSphere` (icosahedral subdivision + Voronoi dual + counterclockwise ordering of the polygon vertices + polar alignment).
-* [ ] Implement Lloyd relaxation (`graph/relax.rs`) and Z-order spatial ordering (`graph/ordering.rs`).
-* [ ] **Topological Invariant Tests**, run on `GoldbergSphere` with `jitter = 0.0` and `jitter = DEFAULT_JITTER`, and on every topology added in Phase 6:
+* [x] Implement the SoA/CSR structures of `WorldGraph` (with read-only accessors) and the complete `Tessellation` enum (variants other than `GoldbergSphere` return an error until Phase 6).
+* [x] Implement the user-set `jitter: f32` parameter (range check, `DEFAULT_JITTER`, documented instability threshold) and dual extraction through circumcenters.
+* [x] Implement `GoldbergSphere` (icosahedral subdivision + Voronoi dual + counterclockwise ordering of the polygon vertices + polar alignment).
+* [x] Implement Lloyd relaxation and Z-order spatial ordering (`graph/goldberg.rs`).
+* [x] **Topological Invariant Tests**, run on `GoldbergSphere` with `jitter = 0.0` and `jitter = DEFAULT_JITTER`, and on every topology added in Phase 6:
   * Edge symmetry (`AdjCsr::twin` of `topology` is an involution: `twin(twin(e)?) == Some(e)`).
   * Strict positivity of `cell_area`, `edge_distance`, `edge_shared_length` (no degenerate or self-intersecting polygons).
   * Orthogonality and unit norm of the tangent basis $(\vec{n}_i, \vec{e}_{\text{east}}, \vec{e}_{\text{north}})$, and `edge_direction` unit and tangent.
@@ -363,10 +362,10 @@ Phases 1-5 build the whole pipeline on `GoldbergSphere`, the topology CivGame al
 
 | CivGame (`civ_worldgen/src/`) | `world-builder` | Port |
 | :--- | :--- | :--- |
-| `graph/icosphere.rs` | `graph/icosphere.rs` | Icosphere sampling with `hexasphere` and dual construction; dual vertices on circumcenters instead of barycenters |
-| `graph/poles.rs` | `graph/poles.rs` | As is: a pentagon on the north pole |
-| `graph/ordering.rs` | `graph/ordering.rs` | `tangent_frame` / `order_around` for counterclockwise polygons; neighbor order comes from the CSR |
-| `graph/relax.rs` | `graph/relax.rs` | Replaced by Lloyd relaxation on the generators (§4, Stage 1) |
+| `graph/icosphere.rs` | `graph/icosphere.rs`, `graph/dual.rs` | Icosphere subdivision written with `libm` slerps instead of `hexasphere`, whose slerps use `std` trigonometry; dual vertices on circumcenters instead of barycenters |
+| `graph/poles.rs` | `graph/goldberg.rs` | A pentagon on the north pole, rotated without trigonometry |
+| `graph/ordering.rs` | `graph/dual.rs` | `tangent_frame` / `order_around` for counterclockwise polygons; neighbor order comes from the CSR |
+| `graph/relax.rs` | `graph/goldberg.rs` | Replaced by Lloyd relaxation on the generators (§4, Stage 1) |
 | `tectonics/partition.rs` | `tectonics/partition.rs` | Noise-warped weighted growth on `MultiSourceDijkstra`, cost scaled by $d_{ij}$ |
 | `tectonics/boundaries.rs` | `tectonics/boundaries.rs` | Per plate pair classification and strength, with `edge_direction`; tangent velocities on non-spherical topologies |
 | `tectonics/uplift.rs` | `tectonics/uplift.rs` | Decay profiles, on geodesic distances in units of $\bar{d}$ |
