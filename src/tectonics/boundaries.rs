@@ -115,6 +115,7 @@ pub(super) fn classify(
                         poles[b as usize].cross(cb),
                     )
                 }
+                // Sums, not centroids: only their difference, along the margin, is used.
                 Motion::Planar(v) => (
                     sum_a,
                     sum_b,

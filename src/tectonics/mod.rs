@@ -1,4 +1,5 @@
-//! Plate tectonics: continental crust, plate partition, plate motion, margin classification and the signed uplift that elevation builds on.
+//! Plate tectonics: continental crust, plate partition, plate motion, margin classification
+//! and the signed uplift that elevation builds on.
 
 mod boundaries;
 mod partition;
@@ -188,17 +189,18 @@ impl TectonicsLayer {
                 | Tessellation::QuadSphere { .. }
                 | Tessellation::VoronoiSphere { .. }
         );
-        let motion = match spherical {
-            true => Motion::Euler(
+        let motion = if spherical {
+            Motion::Euler(
                 (0..config.plate_count)
                     .map(|_| seed::unit_vector(&mut rng))
                     .collect(),
-            ),
-            false => Motion::Planar(
+            )
+        } else {
+            Motion::Planar(
                 (0..config.plate_count)
                     .map(|_| seed::unit_vector_2d(&mut rng))
                     .collect(),
-            ),
+            )
         };
         let continental: Vec<bool> = continentality.iter().map(|&c| c > 0.0).collect();
         let margins = boundaries::classify(graph, config, &cell_plate, &motion, &continental);
