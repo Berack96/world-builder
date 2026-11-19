@@ -7,6 +7,7 @@ use rand_pcg::Pcg64;
 /// Stage ids for [`sub_seed`].
 pub(crate) const TECTONICS: u64 = 1;
 pub(crate) const ELEVATION: u64 = 2;
+pub(crate) const PLACEMENT: u64 = 3;
 pub(crate) const CLIMATE: u64 = 4;
 
 /// Independent seed for one generation stage (SplitMix64 of the world seed and the stage).
