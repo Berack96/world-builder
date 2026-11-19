@@ -7,19 +7,16 @@ use noise::{Fbm, NoiseFn, OpenSimplex};
 use super::{ClimateConfig, advect};
 use crate::{WorldGraph, WorldgenError};
 
-/// Temperature of each cell, in °C.
-pub(super) fn temperatures(
+/// Sea-level temperature of each cell from its latitude plus fractal noise, in °C.
+pub(super) fn sea_level(
     graph: &WorldGraph,
     config: &ClimateConfig,
     latitude: &[f32],
-    land_height: &[f32],
-    is_ocean: &[bool],
-    (wind, current): (&[Vec3], &[Vec3]),
     noise_seed: u32,
-) -> Result<Vec<f32>, WorldgenError> {
+) -> Vec<f32> {
     let range = config.temperature_equator - config.temperature_pole;
     let noise = Fbm::<OpenSimplex>::new(noise_seed);
-    let sea_level: Vec<f32> = latitude
+    latitude
         .iter()
         .zip(graph.cell_position())
         .map(|(&l, p)| {
@@ -27,7 +24,18 @@ pub(super) fn temperatures(
             config.temperature_pole
                 + range * (libm::cosf(l).clamp(0.0, 1.0) + config.temperature_noise * detail)
         })
-        .collect();
+        .collect()
+}
+
+/// Temperature of each cell, in °C.
+pub(super) fn temperatures(
+    graph: &WorldGraph,
+    config: &ClimateConfig,
+    sea_level: &[f32],
+    land_height: &[f32],
+    is_ocean: &[bool],
+    (wind, current): (&[Vec3], &[Vec3]),
+) -> Result<Vec<f32>, WorldgenError> {
     let areas = graph.cell_area();
 
     // Temperature is carried, not accumulated: each cell mixes the water or air flowing in

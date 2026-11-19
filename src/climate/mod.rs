@@ -46,6 +46,9 @@ pub struct ClimateConfig {
     pub polar_wind_boundary: f32,
     /// How much the wind turns away from relief instead of crossing it (0: not at all).
     pub wind_terrain_deflection: f32,
+    /// How much the wind turns towards warmer surface, per unit of land-sea temperature
+    /// contrast (as a fraction of the equator-to-pole range) per planet radius.
+    pub thermal_wind_strength: f32,
     /// Weight of the fractal noise on the sea-level temperature, as a fraction of the
     /// equator-to-pole range.
     pub temperature_noise: f32,
@@ -75,6 +78,7 @@ impl Default for ClimateConfig {
             trade_wind_boundary: FRAC_PI_6,
             polar_wind_boundary: FRAC_PI_3,
             wind_terrain_deflection: 0.5,
+            thermal_wind_strength: 0.3,
             temperature_noise: 0.08,
             elevation_lapse: 40.0,
             current_mixing_distance: 0.5,
@@ -122,6 +126,7 @@ impl ClimateConfig {
         let non_negative = [
             ("seasonal_amplitude", self.seasonal_amplitude),
             ("wind_terrain_deflection", self.wind_terrain_deflection),
+            ("thermal_wind_strength", self.thermal_wind_strength),
             ("elevation_lapse", self.elevation_lapse),
             ("rain_shadow_strength", self.rain_shadow_strength),
             ("evaporation_rate", self.evaporation_rate),
@@ -202,18 +207,34 @@ impl ClimateLayer {
             .iter()
             .map(|&e| e.max(0.0))
             .collect();
-        let cell_wind = wind::winds(graph, config, &latitude, &land_height);
         let is_ocean = elevation.cell_is_ocean();
-        let cell_current = current::currents(graph, &latitude, &cell_wind, is_ocean);
         let mut rng = Pcg64::seed_from_u64(seed::sub_seed(seed, seed::CLIMATE));
+        let sea_level = temperature::sea_level(graph, config, &latitude, rng.next_u32());
+
+        // The land-sea contrast needs a first temperature field, from the winds without it.
+        let prevailing = wind::winds(graph, config, &latitude, &land_height);
+        let first_current = current::currents(graph, &latitude, &prevailing, is_ocean);
+        let first = temperature::temperatures(
+            graph,
+            config,
+            &sea_level,
+            &land_height,
+            is_ocean,
+            (&prevailing, &first_current),
+        )?;
+        let anomaly: Vec<f32> = (0..first.len())
+            .map(|i| first[i] + config.elevation_lapse * land_height[i] - sea_level[i])
+            .collect();
+        let cell_wind = wind::thermal(graph, config, &prevailing, &anomaly);
+
+        let cell_current = current::currents(graph, &latitude, &cell_wind, is_ocean);
         let cell_temperature = temperature::temperatures(
             graph,
             config,
-            &latitude,
+            &sea_level,
             &land_height,
             is_ocean,
             (&cell_wind, &cell_current),
-            rng.next_u32(),
         )?;
         let moisture = humidity::moisture(
             graph,

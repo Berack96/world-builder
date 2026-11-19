@@ -1,10 +1,14 @@
 //! Prevailing winds by latitude band, with smooth transitions between bands, deflected by the
-//! relief around each cell.
+//! relief around each cell and turned by the land-sea temperature contrasts.
 
 use glam::Vec3;
 
 use super::ClimateConfig;
 use crate::{CellId, WorldGraph};
+
+/// Longest thermal turn added to the unit wind: at most 30°, however sharp the coastal contrast
+/// gets on fine graphs.
+const MAX_THERMAL_TURN: f32 = 0.5;
 
 /// Half-width, in radians of latitude, of the transition between adjacent bands.
 const BAND_TRANSITION_HALF_WIDTH: f32 = 0.15;
@@ -70,6 +74,42 @@ pub(super) fn winds(
             let tangent = (blended - blended.dot(normal) * normal).normalize_or_zero();
             if tangent == Vec3::ZERO {
                 zonal_wind.normalize_or_zero()
+            } else {
+                tangent
+            }
+        })
+        .collect()
+}
+
+/// `wind` turned towards warmer surface: the finite volume gradient of `anomaly`, the surface
+/// temperature left after removing latitude, noise and altitude (in °C), so only land-sea
+/// contrasts (warm and cold currents, coasts moderated by marine air) move the wind.
+pub(super) fn thermal(
+    graph: &WorldGraph,
+    config: &ClimateConfig,
+    wind: &[Vec3],
+    anomaly: &[f32],
+) -> Vec<Vec3> {
+    let range = (config.temperature_equator - config.temperature_pole).abs();
+    if range == 0.0 || config.thermal_wind_strength == 0.0 {
+        return wind.to_vec();
+    }
+    let scale = config.thermal_wind_strength / range;
+    (0..wind.len())
+        .map(|i| {
+            let mut gradient = Vec3::ZERO;
+            for (edge, j) in graph.neighbors(CellId(i as u32)) {
+                gradient += graph.edge_direction()[edge.id()]
+                    * (graph.edge_shared_length()[edge.id()]
+                        * 0.5
+                        * (anomaly[j.0 as usize] - anomaly[i]));
+            }
+            let turn = (scale * gradient / graph.cell_area()[i]).clamp_length_max(MAX_THERMAL_TURN);
+            let blended = wind[i] + turn;
+            let normal = graph.cell_normal()[i];
+            let tangent = (blended - blended.dot(normal) * normal).normalize_or_zero();
+            if tangent == Vec3::ZERO {
+                wind[i]
             } else {
                 tangent
             }

@@ -55,6 +55,23 @@ fn winds_are_unit_tangent_and_trades_blow_west_over_the_ocean() {
 }
 
 #[test]
+fn land_sea_contrasts_turn_the_wind_at_most_30_degrees() {
+    let still = with(|c: &mut ClimateConfig| c.thermal_wind_strength = 0.0);
+    let (_, _, prevailing) = world(3, &still);
+    let (_, _, thermal) = world(3, &ClimateConfig::default());
+    let cos_30 = libm::cosf(30f32.to_radians()) - 1e-4;
+    let mut turned = 0;
+    for (a, b) in prevailing.cell_wind().iter().zip(thermal.cell_wind()) {
+        let cos = a.dot(*b);
+        assert!(cos >= cos_30);
+        if cos < 0.99 {
+            turned += 1;
+        }
+    }
+    assert!(turned > prevailing.cell_wind().len() / 20);
+}
+
+#[test]
 fn currents_stay_at_sea_and_run_along_the_coasts() {
     let (graph, elevation, climate) = world(3, &ClimateConfig::default());
     let ocean = elevation.cell_is_ocean();
@@ -194,6 +211,7 @@ fn invalid_config_is_rejected() {
         with(|c: &mut ClimateConfig| c.temperature_pole = f32::NAN),
         with(|c: &mut ClimateConfig| c.wind_terrain_deflection = f32::INFINITY),
         with(|c: &mut ClimateConfig| c.coastal_current_strength = 1.5),
+        with(|c: &mut ClimateConfig| c.thermal_wind_strength = f32::NAN),
         with(|c: &mut ClimateConfig| c.evaporation_rate = -1.0),
         with(|c: &mut ClimateConfig| c.rain_distance = 0.0),
         with(|c: &mut ClimateConfig| c.current_mixing_distance = f32::NAN),
