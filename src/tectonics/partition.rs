@@ -27,11 +27,16 @@ pub(super) fn continentality(
         .iter()
         .map(|p| noise.get(p.as_dvec3().to_array()) as f32)
         .collect();
-    let threshold = quantile::area_quantile(
-        &values,
-        graph.cell_area(),
-        1.0 - config.continental_fraction,
-    );
+    // At a fraction of 1 the quantile is the lowest value, which `> 0` would leave oceanic.
+    let threshold = if config.continental_fraction >= 1.0 {
+        values.iter().copied().fold(f32::INFINITY, f32::min) - 1.0
+    } else {
+        quantile::area_quantile(
+            &values,
+            graph.cell_area(),
+            1.0 - config.continental_fraction,
+        )
+    };
     values.iter().map(|&v| v - threshold).collect()
 }
 

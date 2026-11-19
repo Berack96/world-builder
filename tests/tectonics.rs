@@ -104,6 +104,8 @@ fn invalid_config_is_rejected() {
         with(|c: &mut TectonicsConfig| c.continental_fraction = 1.5),
         with(|c: &mut TectonicsConfig| c.ridge_width = 0.0),
         with(|c: &mut TectonicsConfig| c.boundary_warp_strength = f32::NAN),
+        with(|c: &mut TectonicsConfig| c.continent_noise_frequency = 3e38),
+        with(|c: &mut TectonicsConfig| c.continent_noise_octaves = 17),
     ];
     for config in cases {
         assert!(matches!(
@@ -111,6 +113,40 @@ fn invalid_config_is_rejected() {
             Err(WorldgenError::InvalidParameter { .. })
         ));
     }
+}
+
+#[test]
+fn landforms_follow_the_crust_on_both_sides() {
+    let graph = graph();
+    let share_positive = |layer: &TectonicsLayer, kind| {
+        let cells: Vec<usize> = (0..graph.cell_count() as usize)
+            .filter(|&i| layer.cell_boundary()[i] == Some(kind))
+            .collect();
+        assert!(!cells.is_empty());
+        cells
+            .iter()
+            .filter(|&&i| layer.cell_uplift()[i] > 0.0)
+            .count() as f32
+            / cells.len() as f32
+    };
+    // All continental: convergent margins raise collision ranges, divergent ones open rifts.
+    let config = with(|c: &mut TectonicsConfig| {
+        c.continental_fraction = 1.0;
+        c.transform_threshold = 0.3;
+    });
+    let layer = TectonicsLayer::generate(&graph, &config, 11).unwrap();
+    assert!((0..graph.cell_count()).all(|i| layer.crust(CellId(i)) == Crust::Continental));
+    assert!(share_positive(&layer, BoundaryKind::Convergent) > 0.9);
+    assert!(share_positive(&layer, BoundaryKind::Divergent) < 0.1);
+    // All oceanic: divergent margins raise ridges, convergent ones trench one side only.
+    let config = with(|c: &mut TectonicsConfig| {
+        c.continental_fraction = 0.0;
+        c.transform_threshold = 0.3;
+    });
+    let layer = TectonicsLayer::generate(&graph, &config, 11).unwrap();
+    assert!(share_positive(&layer, BoundaryKind::Divergent) > 0.9);
+    let convergent = share_positive(&layer, BoundaryKind::Convergent);
+    assert!(convergent > 0.2 && convergent < 0.8, "{convergent}");
 }
 
 fn with<T: Default>(change: impl FnOnce(&mut T)) -> T {

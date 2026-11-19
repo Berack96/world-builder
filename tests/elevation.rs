@@ -84,6 +84,9 @@ fn invalid_config_is_rejected() {
     let tectonics = TectonicsLayer::generate(&graph, &TectonicsConfig::default(), 0).unwrap();
     for config in [
         with(|c: &mut ElevationConfig| c.ocean_ratio = -0.1),
+        with(|c: &mut ElevationConfig| c.ocean_ratio = 0.0),
+        with(|c: &mut ElevationConfig| c.continental_freeboard = 3e38),
+        with(|c: &mut ElevationConfig| c.noise_lacunarity = 1e3),
         with(|c: &mut ElevationConfig| c.outlier_clip_fraction = 0.5),
         with(|c: &mut ElevationConfig| c.noise_octaves = 0),
         with(|c: &mut ElevationConfig| c.noise_weight = f32::INFINITY),
@@ -93,6 +96,36 @@ fn invalid_config_is_rejected() {
             Err(WorldgenError::InvalidParameter { .. })
         ));
     }
+}
+
+#[test]
+fn tectonics_of_another_graph_is_rejected() {
+    let small = WorldGraph::new(
+        Tessellation::GoldbergSphere {
+            max_cells: 500,
+            jitter: 0.0,
+        },
+        0,
+        None,
+    )
+    .unwrap();
+    let large = WorldGraph::new(
+        Tessellation::GoldbergSphere {
+            max_cells: 2000,
+            jitter: 0.0,
+        },
+        0,
+        None,
+    )
+    .unwrap();
+    let tectonics = TectonicsLayer::generate(&small, &TectonicsConfig::default(), 0).unwrap();
+    assert!(matches!(
+        ElevationLayer::generate(&large, &tectonics, &ElevationConfig::default(), 0),
+        Err(WorldgenError::InvalidParameter {
+            name: "tectonics",
+            ..
+        })
+    ));
 }
 
 #[test]

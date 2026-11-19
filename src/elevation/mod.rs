@@ -8,6 +8,7 @@ use rand_core::{Rng, SeedableRng};
 use rand_pcg::Pcg64;
 use serde::{Deserialize, Serialize};
 
+use crate::tectonics::{MAX_OCTAVES, MAX_PARAMETER};
 use crate::{TectonicsLayer, WorldGraph, WorldgenError, quantile, seed};
 
 /// Parameters of the elevation field.
@@ -75,8 +76,10 @@ impl Default for ElevationConfig {
 impl ElevationConfig {
     fn validate(&self) -> Result<(), WorldgenError> {
         let invalid = |name, reason| Err(WorldgenError::InvalidParameter { name, reason });
+        if !(self.ocean_ratio > 0.0 && self.ocean_ratio < 1.0) {
+            return invalid("ocean_ratio", "must be in (0, 1)");
+        }
         let fractions = [
-            ("ocean_ratio", self.ocean_ratio),
             ("relaxation_strength", self.relaxation_strength),
             ("detail_extreme_fraction", self.detail_extreme_fraction),
         ];
@@ -85,8 +88,12 @@ impl ElevationConfig {
                 return invalid(name, "must be in [0, 1]");
             }
         }
-        if !(0.0..0.5).contains(&self.outlier_clip_fraction) {
-            return invalid("outlier_clip_fraction", "must be in [0, 0.5)");
+        let clip_limit = self.ocean_ratio.min(1.0 - self.ocean_ratio);
+        if !(self.outlier_clip_fraction >= 0.0 && self.outlier_clip_fraction < clip_limit) {
+            return invalid(
+                "outlier_clip_fraction",
+                "must be in [0, min(ocean_ratio, 1 - ocean_ratio))",
+            );
         }
         let non_negative = [
             ("continental_freeboard", self.continental_freeboard),
@@ -101,12 +108,23 @@ impl ElevationConfig {
             ("relief_span", self.relief_span),
         ];
         for (name, value) in non_negative {
-            if !(value >= 0.0 && value.is_finite()) {
-                return invalid(name, "must be finite and non-negative");
+            if !(0.0..=MAX_PARAMETER).contains(&value) {
+                return invalid(name, "must be in [0, 1000]");
             }
         }
-        if self.noise_octaves == 0 || self.noise_octaves > 32 {
-            return invalid("noise_octaves", "must be in [1, 32]");
+        if !(1..=MAX_OCTAVES).contains(&self.noise_octaves) {
+            return invalid("noise_octaves", "must be in [1, 16]");
+        }
+        let finest = f64::from(self.noise_frequency)
+            * libm::pow(
+                f64::from(self.noise_lacunarity),
+                f64::from(self.noise_octaves - 1),
+            );
+        if finest > 1e6 {
+            return invalid(
+                "noise_lacunarity",
+                "noise_frequency * noise_lacunarity^(noise_octaves - 1) must be at most 1e6",
+            );
         }
         Ok(())
     }
@@ -124,7 +142,8 @@ impl ElevationLayer {
     ///
     /// # Errors
     ///
-    /// [`WorldgenError::InvalidParameter`] if `config` is out of range.
+    /// [`WorldgenError::InvalidParameter`] if `config` is out of range or `tectonics` was
+    /// generated on another graph.
     pub fn generate(
         graph: &WorldGraph,
         tectonics: &TectonicsLayer,
@@ -132,7 +151,13 @@ impl ElevationLayer {
         seed: u64,
     ) -> Result<Self, WorldgenError> {
         config.validate()?;
-        let mut rng = Pcg64::seed_from_u64(seed::sub_seed(seed, 2));
+        if tectonics.cell_plate().len() != graph.cell_count() as usize {
+            return Err(WorldgenError::InvalidParameter {
+                name: "tectonics",
+                reason: "was generated on another graph",
+            });
+        }
+        let mut rng = Pcg64::seed_from_u64(seed::sub_seed(seed, seed::ELEVATION));
         let mut raw = field::raw(graph, tectonics, config, rng.next_u32());
         field::relax(graph, &mut raw, config);
         field::add_extreme_detail(graph, &mut raw, config, rng.next_u32());

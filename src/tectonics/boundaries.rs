@@ -32,16 +32,21 @@ pub(super) struct Margins {
 /// Largest relative speed between two unit Euler poles at a point of the unit sphere.
 const MAX_RELATIVE_SPEED: f64 = 2.0;
 
-/// Kind and strength of the margin between two plates, judged once for the whole pair from the
-/// centroids of its margin cells on each side, so that a jagged margin keeps one character.
+/// Kind and strength of the margin between two plates, and whether plate `a` is the one that
+/// subducts where both sides are oceanic (it dives faster towards the margin), judged once for
+/// the whole pair from the centroids of its margin cells on each side, so that a jagged margin
+/// keeps one character.
 fn classify_pair(
     centroid_a: DVec3,
     centroid_b: DVec3,
     pole_a: DVec3,
     pole_b: DVec3,
     config: &TectonicsConfig,
-) -> (BoundaryKind, f32) {
-    let relative = pole_a.cross(centroid_a) - pole_b.cross(centroid_b);
+) -> (BoundaryKind, f32, bool) {
+    let (velocity_a, velocity_b) = (pole_a.cross(centroid_a), pole_b.cross(centroid_b));
+    let towards_b = (centroid_b - centroid_a).normalize_or_zero();
+    let a_subducts = velocity_a.dot(towards_b) >= -velocity_b.dot(towards_b);
+    let relative = velocity_a - velocity_b;
     let speed = relative.length();
     let floor = f64::from(config.boundary_strength_floor);
     let strength = floor + (1.0 - floor) * (speed / MAX_RELATIVE_SPEED).clamp(0.0, 1.0);
@@ -49,13 +54,13 @@ fn classify_pair(
     let kind = if speed < 1e-9 {
         BoundaryKind::Transform
     } else {
-        match relative.dot((centroid_b - centroid_a).normalize_or_zero()) / speed {
+        match relative.dot(towards_b) / speed {
             ratio if ratio > threshold => BoundaryKind::Convergent,
             ratio if ratio < -threshold => BoundaryKind::Divergent,
             _ => BoundaryKind::Transform,
         }
     };
-    (kind, strength as f32)
+    (kind, strength as f32, a_subducts)
 }
 
 pub(super) fn classify(
@@ -70,6 +75,8 @@ pub(super) fn classify(
     let pair = |a: u16, b: u16| (a.min(b), a.max(b));
 
     // Sum of the margin cell positions on each side of every plate pair.
+    // shortcut: one centroid per side, so two plates touching along disjoint stretches get one
+    // classification for all of them; split by connected margin stretch if that shows.
     let mut sums: BTreeMap<(u16, u16), [DVec3; 2]> = BTreeMap::new();
     for i in 0..n {
         let p = plate[i as usize];
@@ -81,7 +88,7 @@ pub(super) fn classify(
             }
         }
     }
-    let pairs: BTreeMap<(u16, u16), (BoundaryKind, f32)> = sums
+    let pairs: BTreeMap<(u16, u16), (BoundaryKind, f32, bool)> = sums
         .into_iter()
         .map(|((a, b), [sum_a, sum_b])| {
             let (ca, cb) = (sum_a.normalize_or_zero(), sum_b.normalize_or_zero());
@@ -96,12 +103,12 @@ pub(super) fn classify(
     let mut strength = [(); 5].map(|_| vec![0.0f32; n as usize]);
     for i in 0..n {
         let (p, cell) = (plate[i as usize], CellId(i));
-        for (edge, j) in graph.neighbors(cell) {
+        for (_, j) in graph.neighbors(cell) {
             let q = plate[j.0 as usize];
             if p == q {
                 continue;
             }
-            let (kind, s) = pairs[&pair(p, q)];
+            let (kind, s, lower_subducts) = pairs[&pair(p, q)];
             cell_boundary[i as usize] = cell_boundary[i as usize].max(Some(kind));
             let (own, other) = (continental[i as usize], continental[j.0 as usize]);
             let feature = match kind {
@@ -112,17 +119,8 @@ pub(super) fn classify(
                     (true, true) => Feature::Collision,
                     (true, false) => Feature::Arc,
                     (false, true) => Feature::Trench,
-                    (false, false) => {
-                        // The side diving faster towards the margin subducts.
-                        let u = graph.edge_direction()[edge.id()].as_dvec3();
-                        let own_speed = poles[p as usize].cross(position(cell)).dot(u);
-                        let other_speed = -poles[q as usize].cross(position(j)).dot(u);
-                        if own_speed > other_speed || (own_speed == other_speed && p < q) {
-                            Feature::Trench
-                        } else {
-                            Feature::Arc
-                        }
-                    }
+                    (false, false) if lower_subducts == (p < q) => Feature::Trench,
+                    (false, false) => Feature::Arc,
                 },
             };
             let slot = &mut strength[feature as usize][i as usize];

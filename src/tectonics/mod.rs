@@ -12,6 +12,11 @@ use serde::{Deserialize, Serialize};
 
 use crate::{CellId, WorldGraph, WorldgenError, seed};
 
+/// Upper bound of the numeric parameters: larger noise frequencies overflow the noise lattice.
+pub(crate) const MAX_PARAMETER: f32 = 1000.0;
+/// Upper bound of the noise octaves.
+pub(crate) const MAX_OCTAVES: u32 = 16;
+
 /// Parameters of plate tectonics. Widths and offsets are geodesic distances in planet radii.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
@@ -100,8 +105,8 @@ impl TectonicsConfig {
             ("arc_offset", self.arc_offset),
         ];
         for (name, value) in non_negative {
-            if !(value >= 0.0 && value.is_finite()) {
-                return invalid(name, "must be finite and non-negative");
+            if !(0.0..=MAX_PARAMETER).contains(&value) {
+                return invalid(name, "must be in [0, 1000]");
             }
         }
         let positive = [
@@ -112,12 +117,12 @@ impl TectonicsConfig {
             ("rift_width", self.rift_width),
         ];
         for (name, value) in positive {
-            if !(value > 0.0 && value.is_finite()) {
-                return invalid(name, "must be finite and positive");
+            if !(value > 0.0 && value <= MAX_PARAMETER) {
+                return invalid(name, "must be in (0, 1000]");
             }
         }
-        if self.continent_noise_octaves == 0 || self.continent_noise_octaves > 32 {
-            return invalid("continent_noise_octaves", "must be in [1, 32]");
+        if !(1..=MAX_OCTAVES).contains(&self.continent_noise_octaves) {
+            return invalid("continent_noise_octaves", "must be in [1, 16]");
         }
         Ok(())
     }
@@ -165,7 +170,7 @@ impl TectonicsLayer {
         seed: u64,
     ) -> Result<Self, WorldgenError> {
         config.validate(graph.cell_count())?;
-        let mut rng = Pcg64::seed_from_u64(seed::sub_seed(seed, 1));
+        let mut rng = Pcg64::seed_from_u64(seed::sub_seed(seed, seed::TECTONICS));
 
         let continentality = partition::continentality(graph, config, &mut rng);
         let cell_plate = partition::grow_plates(graph, config, &mut rng);
