@@ -6,7 +6,7 @@
 //! or multiples of the mean edge distance, never as a number of steps.
 
 use bergraph::VertexId;
-use bergraph::graph_visit::MultiSourceDijkstra;
+use bergraph::graph_visit::{MultiSourceDijkstra, SearchBuffers};
 use rand_core::{Rng, SeedableRng};
 use rand_pcg::Pcg64;
 
@@ -36,13 +36,16 @@ fn check_cell(graph: &WorldGraph, name: &'static str, cell: CellId) -> Result<()
 }
 
 /// Geodesic distance of every cell within `max_distance` of the nearest source, nearest first.
+/// `buffers` are reused across calls, so repeated small searches cost only the cells they reach.
 fn reach(
     graph: &WorldGraph,
+    buffers: &mut SearchBuffers<u32>,
     sources: &[CellId],
     max_distance: f64,
 ) -> impl Iterator<Item = (CellId, f32)> {
     MultiSourceDijkstra::new(max_distance)
-        .visit(
+        .visit_with(
+            buffers,
             graph.topology(),
             sources.iter().map(|c| VertexId::new(c.0 as usize)),
             |e| f64::from(graph.edge_distance()[e.key.id()]),
@@ -61,7 +64,13 @@ pub fn cells_within(
 ) -> Result<Vec<(CellId, f32)>, WorldgenError> {
     check_cell(graph, "cell", cell)?;
     check_radius("radius", radius)?;
-    Ok(reach(graph, &[cell], f64::from(radius)).collect())
+    Ok(reach(
+        graph,
+        &mut SearchBuffers::default(),
+        &[cell],
+        f64::from(radius),
+    )
+    .collect())
 }
 
 /// Shortest geodesic distance of every cell from the nearest of `sources` (e.g. the coast),
@@ -71,7 +80,7 @@ pub fn distance_from(graph: &WorldGraph, sources: &[CellId]) -> Result<Vec<f32>,
         check_cell(graph, "sources", source)?;
     }
     let mut distance = vec![f32::INFINITY; graph.cell_count() as usize];
-    for (cell, d) in reach(graph, sources, f64::INFINITY) {
+    for (cell, d) in reach(graph, &mut SearchBuffers::default(), sources, f64::INFINITY) {
         distance[cell.0 as usize] = d;
     }
     Ok(distance)
@@ -100,12 +109,13 @@ pub fn poisson_disk(
 
     let mut blocked = vec![false; graph.cell_count() as usize];
     let mut samples = Vec::new();
+    let mut buffers = SearchBuffers::default();
     for cell in candidates {
         if blocked[cell.0 as usize] {
             continue;
         }
         samples.push(cell);
-        for (near, d) in reach(graph, &[cell], f64::from(min_distance)) {
+        for (near, d) in reach(graph, &mut buffers, &[cell], f64::from(min_distance)) {
             blocked[near.0 as usize] |= d < min_distance;
         }
         blocked[cell.0 as usize] = true;
