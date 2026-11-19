@@ -116,6 +116,22 @@ fn invalid_config_is_rejected() {
 }
 
 #[test]
+fn flat_topologies_are_rejected() {
+    let plane = Tessellation::PlanarSquare {
+        max_cells: 500,
+        aspect_ratio: 1.0,
+    };
+    let graph = WorldGraph::new(plane, 0, None).unwrap();
+    assert!(matches!(
+        TectonicsLayer::generate(&graph, &TectonicsConfig::default(), 0),
+        Err(WorldgenError::InvalidParameter {
+            name: "tessellation",
+            ..
+        })
+    ));
+}
+
+#[test]
 fn landforms_follow_the_crust_on_both_sides() {
     let graph = graph();
     let share_positive = |layer: &TectonicsLayer, kind| {
