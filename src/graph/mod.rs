@@ -1,0 +1,466 @@
+//! Metric graph of the world surface: topology, edge metrics, cell geometry and the dual
+//! polygons for rendering.
+
+mod dual;
+mod goldberg;
+mod icosphere;
+
+use bergraph::graph_edges::{AdjCsr, GraphEdgeStorage};
+use bergraph::graph_view::GraphView;
+use bergraph::{Graph, GraphBuilder, VertexId};
+use glam::{DVec3, Vec3};
+use serde::{Deserialize, Serialize};
+
+use crate::WorldgenError;
+
+/// Dense identifier of a cell (node of the dual graph).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub struct CellId(pub u32);
+
+/// Dense identifier of an oriented half-edge (i -> j): its id in the `bergraph` CSR.
+pub type EdgeId = bergraph::EdgeId<u32>;
+
+/// Recommended jitter: below the worst-case threshold where Delaunay triangles can flip (≈ 0.18).
+pub const DEFAULT_JITTER: f32 = 0.15;
+
+/// Geometrically valid topological presets (regular, jittered and free Voronoi).
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub enum Tessellation {
+    /// Goldberg polyhedron on a sphere: hexagons + 12 pentagons.
+    /// `jitter` in [0.0, 0.5) perturbs the generators before the dual extraction.
+    GoldbergSphere {
+        /// Upper bound on the number of cells.
+        max_cells: usize,
+        /// Perturbation of the generators, as a fraction of the mean cell distance.
+        jitter: f32,
+    },
+    /// Projected/relaxed spherical cube: quadrilateral cells + 8 vertices of valence 3.
+    QuadSphere {
+        /// Upper bound on the number of cells.
+        max_cells: usize,
+    },
+    /// Finite planar hexagonal grid with open borders and optional jitter in [0.0, 0.5).
+    PlanarHex {
+        /// Upper bound on the number of cells.
+        max_cells: usize,
+        /// Width over height of the domain.
+        aspect_ratio: f32,
+        /// Perturbation of the generators, as a fraction of the mean cell distance.
+        jitter: f32,
+    },
+    /// Finite 4-connected planar square grid with open borders.
+    PlanarSquare {
+        /// Upper bound on the number of cells.
+        max_cells: usize,
+        /// Width over height of the domain.
+        aspect_ratio: f32,
+    },
+    /// Hexagonal grid periodic on both axes (toroidal topology).
+    TorusHex {
+        /// Upper bound on the number of cells.
+        max_cells: usize,
+        /// Width over height of the domain.
+        aspect_ratio: f32,
+        /// Perturbation of the generators, as a fraction of the mean cell distance.
+        jitter: f32,
+    },
+    /// Cylindrical topology (Ringworld): periodic on the longitudinal axis, closed at the borders.
+    RingHex {
+        /// Upper bound on the number of cells.
+        max_cells: usize,
+        /// Width of the ring over its circumference.
+        width_ratio: f32,
+        /// Perturbation of the generators, as a fraction of the mean cell distance.
+        jitter: f32,
+    },
+    /// Sphere tessellated with Blue Noise sampling + Lloyd relaxation + spherical Voronoi.
+    VoronoiSphere {
+        /// Approximate number of cells.
+        max_cells: usize,
+    },
+    /// Finite plane tessellated with Poisson Disk Sampling + planar Voronoi.
+    VoronoiPlane {
+        /// Approximate number of cells.
+        max_cells: usize,
+        /// Width over height of the domain.
+        aspect_ratio: f32,
+    },
+    /// Two-dimensional torus tessellated with periodic Poisson Disk Sampling + Voronoi.
+    VoronoiTorus {
+        /// Approximate number of cells.
+        max_cells: usize,
+        /// Width over height of the domain.
+        aspect_ratio: f32,
+    },
+    /// Cylindrical ring tessellated with Poisson Disk Sampling periodic in longitude.
+    VoronoiRing {
+        /// Approximate number of cells.
+        max_cells: usize,
+        /// Width of the ring over its circumference.
+        width_ratio: f32,
+    },
+}
+
+/// Metric and geometric graph of the world surface (SoA + CSR layout). Cell fields are indexed
+/// by [`CellId`], edge fields by [`EdgeId::id`].
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(try_from = "WorldGraphData")]
+pub struct WorldGraph {
+    tessellation: Tessellation,
+    cell_count: u32,
+    topology: Graph<(), AdjCsr>,
+    edge_distance: Vec<f32>,
+    edge_shared_length: Vec<f32>,
+    edge_direction: Vec<Vec3>,
+    cell_position: Vec<Vec3>,
+    cell_normal: Vec<Vec3>,
+    cell_tangent_east: Vec<Vec3>,
+    cell_tangent_north: Vec<Vec3>,
+    cell_area: Vec<f32>,
+    cell_latitude: Vec<f32>,
+    cell_is_boundary: Vec<bool>,
+    dual_vertices: Vec<Vec3>,
+    cell_polygon_offsets: Vec<u32>,
+    cell_polygon_vertices: Vec<u32>,
+}
+
+/// Serialized fields of a [`WorldGraph`], checked before they become one.
+#[derive(Deserialize)]
+struct WorldGraphData {
+    tessellation: Tessellation,
+    cell_count: u32,
+    topology: Graph<(), AdjCsr>,
+    edge_distance: Vec<f32>,
+    edge_shared_length: Vec<f32>,
+    edge_direction: Vec<Vec3>,
+    cell_position: Vec<Vec3>,
+    cell_normal: Vec<Vec3>,
+    cell_tangent_east: Vec<Vec3>,
+    cell_tangent_north: Vec<Vec3>,
+    cell_area: Vec<f32>,
+    cell_latitude: Vec<f32>,
+    cell_is_boundary: Vec<bool>,
+    dual_vertices: Vec<Vec3>,
+    cell_polygon_offsets: Vec<u32>,
+    cell_polygon_vertices: Vec<u32>,
+}
+
+impl TryFrom<WorldGraphData> for WorldGraph {
+    type Error = WorldgenError;
+
+    fn try_from(data: WorldGraphData) -> Result<Self, Self::Error> {
+        let graph = Self {
+            tessellation: data.tessellation,
+            cell_count: data.cell_count,
+            topology: data.topology,
+            edge_distance: data.edge_distance,
+            edge_shared_length: data.edge_shared_length,
+            edge_direction: data.edge_direction,
+            cell_position: data.cell_position,
+            cell_normal: data.cell_normal,
+            cell_tangent_east: data.cell_tangent_east,
+            cell_tangent_north: data.cell_tangent_north,
+            cell_area: data.cell_area,
+            cell_latitude: data.cell_latitude,
+            cell_is_boundary: data.cell_is_boundary,
+            dual_vertices: data.dual_vertices,
+            cell_polygon_offsets: data.cell_polygon_offsets,
+            cell_polygon_vertices: data.cell_polygon_vertices,
+        };
+        graph.check()?;
+        Ok(graph)
+    }
+}
+
+impl WorldGraph {
+    /// Builds the graph of `tessellation`; `lloyd_iterations` overrides the default number of
+    /// Lloyd relaxation iterations (0 for regular grids, 1 for jittered ones).
+    ///
+    /// # Errors
+    ///
+    /// [`WorldgenError::InvalidParameter`] for out-of-range parameters or a tessellation not
+    /// implemented yet, [`WorldgenError::DegenerateMesh`] if the mesh breaks its invariants.
+    pub fn new(
+        tessellation: Tessellation,
+        seed: u64,
+        lloyd_iterations: Option<u32>,
+    ) -> Result<Self, WorldgenError> {
+        let Tessellation::GoldbergSphere { max_cells, jitter } = tessellation else {
+            return Err(WorldgenError::InvalidParameter {
+                name: "tessellation",
+                reason: "only GoldbergSphere is implemented",
+            });
+        };
+        if !(0.0..0.5).contains(&jitter) {
+            return Err(WorldgenError::InvalidParameter {
+                name: "jitter",
+                reason: "must be in [0.0, 0.5)",
+            });
+        }
+        if max_cells < 12 {
+            return Err(WorldgenError::InvalidParameter {
+                name: "max_cells",
+                reason: "a GoldbergSphere has at least 12 cells",
+            });
+        }
+        let frequency = u32::try_from(((max_cells - 2) / 10).isqrt()).map_err(|_| {
+            WorldgenError::InvalidParameter {
+                name: "max_cells",
+                reason: "too many cells",
+            }
+        })?;
+        let lloyd_iterations = lloyd_iterations.unwrap_or(u32::from(jitter > 0.0));
+        let (points, triangles) =
+            goldberg::generate(frequency, f64::from(jitter), seed, lloyd_iterations);
+        Self::from_sphere(tessellation, &points, &triangles)
+    }
+
+    /// Graph of the Voronoi dual of a spherical Delaunay triangulation with counterclockwise
+    /// triangles.
+    fn from_sphere(
+        tessellation: Tessellation,
+        points: &[DVec3],
+        triangles: &[[u32; 3]],
+    ) -> Result<Self, WorldgenError> {
+        let centers = dual::circumcenters(points, triangles);
+        let polygons = dual::polygons(points, triangles, &centers);
+
+        // Triangle on the left of each half-edge, looked up by binary search.
+        let mut left: Vec<((u32, u32), u32)> = triangles
+            .iter()
+            .enumerate()
+            .flat_map(|(t, tri)| (0..3).map(move |k| ((tri[k], tri[(k + 1) % 3]), t as u32)))
+            .collect();
+        left.sort_unstable();
+        let left_of = |a: u32, b: u32| {
+            left.binary_search_by_key(&(a, b), |&(edge, _)| edge)
+                .map(|i| centers[left[i].1 as usize])
+                .map_err(|_| WorldgenError::DegenerateMesh("an edge borders one triangle only"))
+        };
+
+        let edges: Vec<_> = left
+            .iter()
+            .filter(|((a, b), _)| a < b)
+            .map(|&((a, b), _)| (VertexId::new(a as usize), VertexId::new(b as usize), ()))
+            .collect();
+        let (topology, _) = GraphBuilder::new()
+            .with_vertices(vec![(); points.len()])
+            .build_csr_undirected::<u32>(&edges)
+            .map_err(|_| WorldgenError::InvalidParameter {
+                name: "max_cells",
+                reason: "too many cells",
+            })?;
+
+        let half_edges = 2 * edges.len();
+        let mut edge_distance = vec![0.0; half_edges];
+        let mut edge_shared_length = vec![0.0; half_edges];
+        let mut edge_direction = vec![Vec3::ZERO; half_edges];
+        for (i, &p) in points.iter().enumerate() {
+            for edge in topology.edges().of(VertexId::new(i)) {
+                let (a, b) = (i as u32, edge.to.id() as u32);
+                let q = points[b as usize];
+                let chord = q - p;
+                let e = edge.key.id();
+                edge_distance[e] = dual::arc(p, q) as f32;
+                edge_shared_length[e] = dual::arc(left_of(a, b)?, left_of(b, a)?) as f32;
+                edge_direction[e] = (chord - p * p.dot(chord)).normalize().as_vec3();
+            }
+        }
+
+        let mut cell_area = Vec::with_capacity(points.len());
+        let mut cell_tangent_east = Vec::with_capacity(points.len());
+        let mut cell_tangent_north = Vec::with_capacity(points.len());
+        let mut cell_polygon_offsets = Vec::with_capacity(points.len() + 1);
+        let mut cell_polygon_vertices = Vec::with_capacity(triangles.len() * 3);
+        cell_polygon_offsets.push(0);
+        for (&p, polygon) in points.iter().zip(&polygons) {
+            let n = polygon.len();
+            let convex = (0..n).all(|k| {
+                let corner = |j: usize| centers[polygon[(k + j) % n] as usize];
+                dual::triangle_area(corner(0), corner(1), corner(2)) > 0.0
+            });
+            if !convex {
+                return Err(WorldgenError::DegenerateMesh(
+                    "a cell polygon is not convex",
+                ));
+            }
+            cell_area.push(dual::area_and_centroid(p, polygon, &centers).0 as f32);
+            let east = DVec3::Y.cross(p);
+            let east = if east.length_squared() < 1e-12 {
+                DVec3::X
+            } else {
+                east.normalize()
+            };
+            cell_tangent_east.push(east.as_vec3());
+            cell_tangent_north.push(p.cross(east).as_vec3());
+            cell_polygon_vertices.extend_from_slice(polygon);
+            cell_polygon_offsets.push(cell_polygon_vertices.len() as u32);
+        }
+
+        let positions: Vec<Vec3> = points.iter().map(|p| p.as_vec3()).collect();
+        let graph = Self {
+            tessellation,
+            cell_count: points.len() as u32,
+            topology,
+            edge_distance,
+            edge_shared_length,
+            edge_direction,
+            cell_normal: positions.clone(),
+            cell_latitude: points
+                .iter()
+                .map(|p| (libm::asin(p.y.clamp(-1.0, 1.0)) * core::f64::consts::FRAC_2_PI) as f32)
+                .collect(),
+            cell_position: positions,
+            cell_tangent_east,
+            cell_tangent_north,
+            cell_area,
+            cell_is_boundary: vec![false; points.len()],
+            dual_vertices: centers.iter().map(|c| c.as_vec3()).collect(),
+            cell_polygon_offsets,
+            cell_polygon_vertices,
+        };
+        graph.check()?;
+        Ok(graph)
+    }
+
+    /// Checks array lengths, indices and the strict positivity of areas, distances and sides.
+    fn check(&self) -> Result<(), WorldgenError> {
+        let n = self.cell_count as usize;
+        let half_edges = self.topology.edges().all().count();
+        let lengths_match = self.topology.len() == n
+            && [
+                self.cell_position.len(),
+                self.cell_normal.len(),
+                self.cell_tangent_east.len(),
+                self.cell_tangent_north.len(),
+            ]
+            .iter()
+            .chain(&[
+                self.cell_area.len(),
+                self.cell_latitude.len(),
+                self.cell_is_boundary.len(),
+            ])
+            .all(|&len| len == n)
+            && self.edge_distance.len() == half_edges
+            && self.edge_shared_length.len() == half_edges
+            && self.edge_direction.len() == half_edges
+            && self.cell_polygon_offsets.len() == n + 1
+            && self.cell_polygon_offsets.first() == Some(&0)
+            && self.cell_polygon_offsets.windows(2).all(|w| w[0] <= w[1])
+            && self.cell_polygon_offsets.last().map(|&o| o as usize)
+                == Some(self.cell_polygon_vertices.len())
+            && self
+                .cell_polygon_vertices
+                .iter()
+                .all(|&v| (v as usize) < self.dual_vertices.len());
+        if !lengths_match {
+            return Err(WorldgenError::DegenerateMesh(
+                "array lengths or indices do not match",
+            ));
+        }
+        if !self.cell_area.iter().all(|&a| a > 0.0) {
+            return Err(WorldgenError::DegenerateMesh(
+                "a cell has a non-positive area",
+            ));
+        }
+        if !self.edge_distance.iter().all(|&d| d > 0.0) {
+            return Err(WorldgenError::DegenerateMesh(
+                "two neighbors have a non-positive distance",
+            ));
+        }
+        if !self.edge_shared_length.iter().all(|&l| l > 1e-6) {
+            return Err(WorldgenError::DegenerateMesh(
+                "two neighbors share a degenerate side",
+            ));
+        }
+        Ok(())
+    }
+
+    /// The tessellation the graph was built from.
+    pub fn tessellation(&self) -> Tessellation {
+        self.tessellation
+    }
+
+    /// Number of cells.
+    pub fn cell_count(&self) -> u32 {
+        self.cell_count
+    }
+
+    /// Adjacency: vertex `i` is `CellId(i)`, each half-edge key is its [`EdgeId`] and
+    /// `AdjCsr::twin` gives the reverse half-edge.
+    pub fn topology(&self) -> &Graph<(), AdjCsr> {
+        &self.topology
+    }
+
+    /// Half-edges leaving `cell`, with the neighbor they reach.
+    pub fn neighbors(&self, cell: CellId) -> impl Iterator<Item = (EdgeId, CellId)> + '_ {
+        self.topology
+            .edges()
+            .of(VertexId::new(cell.0 as usize))
+            .map(|edge| (edge.key, CellId(edge.to.id() as u32)))
+    }
+
+    /// Geodesic/metric distance between the generators of i and j (d_ij > 0).
+    pub fn edge_distance(&self) -> &[f32] {
+        &self.edge_distance
+    }
+
+    /// Length of the polygon side shared by i and j (l_ij > 0).
+    pub fn edge_shared_length(&self) -> &[f32] {
+        &self.edge_shared_length
+    }
+
+    /// Unit direction from i to j in the tangent plane of i, seam-aware (û_ij).
+    pub fn edge_direction(&self) -> &[Vec3] {
+        &self.edge_direction
+    }
+
+    /// Position of each generator in the embedding space of the topology.
+    pub fn cell_position(&self) -> &[Vec3] {
+        &self.cell_position
+    }
+
+    /// Outward unit surface normal of each cell.
+    pub fn cell_normal(&self) -> &[Vec3] {
+        &self.cell_normal
+    }
+
+    /// Local tangent unit vector pointing East.
+    pub fn cell_tangent_east(&self) -> &[Vec3] {
+        &self.cell_tangent_east
+    }
+
+    /// Local tangent unit vector pointing North.
+    pub fn cell_tangent_north(&self) -> &[Vec3] {
+        &self.cell_tangent_north
+    }
+
+    /// Surface area of each cell (A_i > 0).
+    pub fn cell_area(&self) -> &[f32] {
+        &self.cell_area
+    }
+
+    /// Latitude in [-1.0 (South Pole), +1.0 (North Pole)].
+    pub fn cell_latitude(&self) -> &[f32] {
+        &self.cell_latitude
+    }
+
+    /// True for cells on the outer border of a non-closed topology.
+    pub fn cell_is_boundary(&self) -> &[bool] {
+        &self.cell_is_boundary
+    }
+
+    /// Corners of the cell polygons.
+    pub fn dual_vertices(&self) -> &[Vec3] {
+        &self.dual_vertices
+    }
+
+    /// Indices into [`dual_vertices`](Self::dual_vertices) of the polygon of `cell`, ordered
+    /// counterclockwise with respect to its normal.
+    pub fn cell_polygon(&self, cell: CellId) -> &[u32] {
+        let i = cell.0 as usize;
+        let range =
+            self.cell_polygon_offsets[i] as usize..self.cell_polygon_offsets[i + 1] as usize;
+        &self.cell_polygon_vertices[range]
+    }
+}

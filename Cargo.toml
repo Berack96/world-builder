@@ -13,6 +13,8 @@ categories = ["game-development", "simulation"]
 bergraph = { git = "https://github.com/Berack96/bergraph", rev = "c754a8c", features = ["serde"] }
 glam = { version = "0.34", features = ["serde", "libm"] }
 libm = "0.2"
+rand_core = "0.10"
+rand_pcg = "0.10"
 serde = { version = "1.0", features = ["derive"] }
 
 [lints.rust]
