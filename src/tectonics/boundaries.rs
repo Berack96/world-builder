@@ -5,8 +5,8 @@ use std::collections::BTreeMap;
 
 use glam::DVec3;
 
-use super::{BoundaryKind, TectonicsConfig};
-use crate::{CellId, WorldGraph};
+use super::{BoundaryKind, Motion, TectonicsConfig};
+use crate::{CellId, EdgeId, WorldGraph};
 
 /// Landforms raised or lowered along margins, indexing [`Margins::sources`].
 #[derive(Debug, Clone, Copy)]
@@ -29,7 +29,8 @@ pub(super) struct Margins {
     pub sources: [Vec<(CellId, f32)>; 5],
 }
 
-/// Largest relative speed between two unit Euler poles at a point of the unit sphere.
+/// Largest relative speed between two plates: unit Euler poles at a point of the unit sphere,
+/// or unit velocities on flat topologies.
 const MAX_RELATIVE_SPEED: f64 = 2.0;
 
 /// Kind and strength of the margin between two plates, and whether plate `a` is the one that
@@ -39,11 +40,10 @@ const MAX_RELATIVE_SPEED: f64 = 2.0;
 fn classify_pair(
     centroid_a: DVec3,
     centroid_b: DVec3,
-    pole_a: DVec3,
-    pole_b: DVec3,
+    velocity_a: DVec3,
+    velocity_b: DVec3,
     config: &TectonicsConfig,
 ) -> (BoundaryKind, f32, bool) {
-    let (velocity_a, velocity_b) = (pole_a.cross(centroid_a), pole_b.cross(centroid_b));
     let towards_b = (centroid_b - centroid_a).normalize_or_zero();
     let a_subducts = velocity_a.dot(towards_b) >= -velocity_b.dot(towards_b);
     let relative = velocity_a - velocity_b;
@@ -67,11 +67,25 @@ pub(super) fn classify(
     graph: &WorldGraph,
     config: &TectonicsConfig,
     plate: &[u16],
-    poles: &[DVec3],
+    motion: &Motion,
     continental: &[bool],
 ) -> Margins {
     let n = graph.cell_count();
-    let position = |c: CellId| graph.cell_position()[c.0 as usize].as_dvec3();
+    let position = |c: CellId, e: EdgeId| match motion {
+        Motion::Euler(_) => graph.cell_position()[c.0 as usize].as_dvec3(),
+        // Seam-aware: the cell relative to the midpoint of the margin edge, in the plate frame.
+        Motion::Planar(_) => {
+            let i = c.0 as usize;
+            let d = graph.edge_direction()[e.id()] * (-0.5 * graph.edge_distance()[e.id()]);
+            // The torus flips its basis where north.y = -1: undo it, so a plate keeps one velocity.
+            let frame = graph.cell_tangent_north()[i].y;
+            DVec3::new(
+                f64::from(d.dot(graph.cell_tangent_east()[i]) * frame),
+                f64::from(d.dot(graph.cell_tangent_north()[i]) * frame),
+                0.0,
+            )
+        }
+    };
     let pair = |a: u16, b: u16| (a.min(b), a.max(b));
 
     // Sum of the margin cell positions on each side of every plate pair.
@@ -80,22 +94,35 @@ pub(super) fn classify(
     let mut sums: BTreeMap<(u16, u16), [DVec3; 2]> = BTreeMap::new();
     for i in 0..n {
         let p = plate[i as usize];
-        for (_, j) in graph.neighbors(CellId(i)) {
+        for (e, j) in graph.neighbors(CellId(i)) {
             let q = plate[j.0 as usize];
             if p != q {
                 let side = usize::from(p > q);
-                sums.entry(pair(p, q)).or_insert([DVec3::ZERO; 2])[side] += position(CellId(i));
+                sums.entry(pair(p, q)).or_insert([DVec3::ZERO; 2])[side] += position(CellId(i), e);
             }
         }
     }
     let pairs: BTreeMap<(u16, u16), (BoundaryKind, f32, bool)> = sums
         .into_iter()
         .map(|((a, b), [sum_a, sum_b])| {
-            let (ca, cb) = (sum_a.normalize_or_zero(), sum_b.normalize_or_zero());
-            (
-                (a, b),
-                classify_pair(ca, cb, poles[a as usize], poles[b as usize], config),
-            )
+            let (ca, cb, va, vb) = match motion {
+                Motion::Euler(poles) => {
+                    let (ca, cb) = (sum_a.normalize_or_zero(), sum_b.normalize_or_zero());
+                    (
+                        ca,
+                        cb,
+                        poles[a as usize].cross(ca),
+                        poles[b as usize].cross(cb),
+                    )
+                }
+                Motion::Planar(v) => (
+                    sum_a,
+                    sum_b,
+                    v[a as usize].extend(0.0),
+                    v[b as usize].extend(0.0),
+                ),
+            };
+            ((a, b), classify_pair(ca, cb, va, vb, config))
         })
         .collect();
 

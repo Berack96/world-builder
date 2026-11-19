@@ -1,6 +1,6 @@
 //! Deterministic sub-seeds and random draws shared by the generation stages.
 
-use glam::DVec3;
+use glam::{DVec2, DVec3};
 use rand_core::Rng;
 use rand_pcg::Pcg64;
 
@@ -27,6 +27,17 @@ pub(crate) fn unit(rng: &mut Pcg64) -> f64 {
 pub(crate) fn unit_vector(rng: &mut Pcg64) -> DVec3 {
     loop {
         let v = DVec3::new(unit(rng), unit(rng), unit(rng)) * 2.0 - 1.0;
+        let length_squared = v.length_squared();
+        if length_squared > 1e-6 && length_squared <= 1.0 {
+            return v / libm::sqrt(length_squared);
+        }
+    }
+}
+
+/// Uniform direction in the plane, by rejection in the square (no trigonometry).
+pub(crate) fn unit_vector_2d(rng: &mut Pcg64) -> DVec2 {
+    loop {
+        let v = DVec2::new(unit(rng), unit(rng)) * 2.0 - 1.0;
         let length_squared = v.length_squared();
         if length_squared > 1e-6 && length_squared <= 1.0 {
             return v / libm::sqrt(length_squared);
