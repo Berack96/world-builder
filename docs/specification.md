@@ -350,7 +350,7 @@ Phases 1-5 build the whole pipeline on `GoldbergSphere`, the topology CivGame al
 
 * [ ] Implement `QuadSphere` (equi-angular spherical cube).
 * [ ] Plate velocities as tangent vectors on planes, tori and rings, and noise sampled in 4D on the torus (§6.3).
-* [ ] Implement `PlanarHex`, `PlanarSquare`, `TorusHex` and `RingHex` (with the `cell_is_boundary` flag and periodic wrapping).
+* [x] Implement `PlanarHex`, `PlanarSquare`, `TorusHex` and `RingHex` (with the `cell_is_boundary` flag and periodic wrapping).
 * [ ] Implement *Poisson Disk* / *Fibonacci lattice* sampling and the `delaunator` triangulation (with stereographic projection from a generator on the sphere and periodic replication on the torus/ring) for `VoronoiSphere`, `VoronoiPlane`, `VoronoiTorus` and `VoronoiRing`.
 
 ## 9. Porting from CivGame and worldengine
