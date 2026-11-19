@@ -114,6 +114,15 @@ pub(super) fn polygons(
     polygons
 }
 
+/// One Lloyd iteration: moves each point to the centroid of its Voronoi polygon.
+pub(super) fn relax(points: &mut [DVec3], triangles: &[[u32; 3]]) {
+    let centers = circumcenters(points, triangles);
+    let polygons = polygons(points, triangles, &centers);
+    for (point, polygon) in points.iter_mut().zip(&polygons) {
+        *point = area_and_centroid(*point, polygon, &centers).1;
+    }
+}
+
 /// Area and area-weighted centroid (projected on the sphere) of the polygon of `point`.
 pub(super) fn area_and_centroid(point: DVec3, polygon: &[u32], centers: &[DVec3]) -> (f64, DVec3) {
     let mut area = 0.0;

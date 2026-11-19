@@ -27,9 +27,25 @@ fn quad(max_cells: usize) -> WorldGraph {
     WorldGraph::new(Tessellation::QuadSphere { max_cells }, 0, None).unwrap()
 }
 
+fn voronoi_sphere(max_cells: usize, seed: u64) -> WorldGraph {
+    WorldGraph::new(Tessellation::VoronoiSphere { max_cells }, seed, None).unwrap()
+}
+
+/// Spherical topologies whose polygons are Voronoi cells, orthogonal to the generator chords.
+fn voronoi_spheres() -> Vec<WorldGraph> {
+    let mut graphs = graphs();
+    graphs.extend([
+        voronoi_sphere(12, 0),
+        voronoi_sphere(100, 1),
+        voronoi_sphere(1000, 2),
+        voronoi_sphere(5000, 3),
+    ]);
+    graphs
+}
+
 /// Every spherical topology.
 fn spheres() -> Vec<WorldGraph> {
-    let mut graphs = graphs();
+    let mut graphs = voronoi_spheres();
     graphs.extend([quad(6), quad(24), quad(1000), quad(5000)]);
     graphs
 }
@@ -165,6 +181,24 @@ fn quad_sphere_has_quadrilaterals_and_eight_corners_of_valence_three() {
 }
 
 #[test]
+fn voronoi_sphere_has_max_cells_irregular_cells_for_every_seed() {
+    for seed in 0..10 {
+        for lloyd in [None, Some(0)] {
+            let tessellation = Tessellation::VoronoiSphere { max_cells: 3000 };
+            let graph = WorldGraph::new(tessellation, seed, lloyd).unwrap();
+            assert_eq!(graph.cell_count(), 3000);
+            let degrees: Vec<usize> = (0..graph.cell_count())
+                .map(|i| graph.neighbors(CellId(i)).count())
+                .collect();
+            assert!(degrees.iter().any(|&d| d != 6));
+        }
+    }
+    let a = voronoi_sphere(500, 7);
+    assert_eq!(a.cell_position(), voronoi_sphere(500, 7).cell_position());
+    assert_ne!(a.cell_position(), voronoi_sphere(500, 8).cell_position());
+}
+
+#[test]
 fn same_seed_same_graph_and_jitter_depends_on_the_seed() {
     let a = goldberg(2000, DEFAULT_JITTER, 7);
     let b = goldberg(2000, DEFAULT_JITTER, 7);
@@ -212,6 +246,15 @@ fn invalid_parameters_are_rejected() {
     ));
     for max_cells in [5, usize::MAX] {
         assert!(matches!(
+            new(Tessellation::VoronoiSphere {
+                max_cells: max_cells.saturating_mul(2)
+            }),
+            WorldgenError::InvalidParameter {
+                name: "max_cells",
+                ..
+            }
+        ));
+        assert!(matches!(
             new(Tessellation::QuadSphere { max_cells }),
             WorldgenError::InvalidParameter {
                 name: "max_cells",
@@ -236,7 +279,7 @@ fn serde_round_trip_and_corrupted_input_is_rejected() {
 
 #[test]
 fn shared_sides_are_perpendicular_to_the_generator_chords_and_twins_agree() {
-    for graph in graphs() {
+    for graph in voronoi_spheres() {
         let csr = graph.topology().edges();
         for i in 0..graph.cell_count() {
             let p = graph.cell_position()[i as usize];

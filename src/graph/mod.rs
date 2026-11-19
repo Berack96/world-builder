@@ -6,6 +6,7 @@ mod flat;
 mod goldberg;
 mod icosphere;
 mod quad;
+mod voronoi;
 
 use bergraph::graph_edges::{AdjCsr, GraphEdgeStorage};
 use bergraph::graph_view::GraphView;
@@ -230,6 +231,24 @@ impl WorldGraph {
                     });
                 }
                 return Self::from_sphere(tessellation, quad::generate(side as u32));
+            }
+            Tessellation::VoronoiSphere { max_cells } => {
+                if max_cells < 12 {
+                    return Err(WorldgenError::InvalidParameter {
+                        name: "max_cells",
+                        reason: "a VoronoiSphere has at least 12 cells",
+                    });
+                }
+                // About six half-edges per cell must fit the u32 edge ids.
+                if max_cells as u128 * 6 > u128::from(u32::MAX) {
+                    return Err(WorldgenError::InvalidParameter {
+                        name: "max_cells",
+                        reason: "too many cells for u32 edge ids",
+                    });
+                }
+                let (points, triangles) =
+                    voronoi::sphere(max_cells, seed, lloyd_iterations.unwrap_or(3))?;
+                return Self::from_sphere(tessellation, dual::voronoi(points, &triangles)?);
             }
             Tessellation::PlanarHex {
                 max_cells,
