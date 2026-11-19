@@ -6,6 +6,7 @@ mod config;
 mod elevation;
 mod error;
 mod graph;
+pub mod placement;
 mod quantile;
 mod seed;
 mod tectonics;
