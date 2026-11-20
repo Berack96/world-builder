@@ -170,15 +170,19 @@ pub(super) fn hex(
     }
     let mut flat = dual(points, boundary, &triangles, period)?;
     for _ in 0..lloyd_iterations {
-        let moved = (0..flat.points.len())
-            .map(|i| match flat.boundary[i] {
-                true => flat.points[i],
-                false => wrap(area_and_centroid(&flat, i).1, period),
-            })
-            .collect();
-        flat = dual(moved, flat.boundary, &triangles, period)?;
+        flat = dual(relaxed(&flat), flat.boundary, &triangles, period)?;
     }
     Ok(flat)
+}
+
+/// One Lloyd iteration: each non-border point moved to the centroid of its polygon.
+pub(super) fn relaxed(flat: &Flat) -> Vec<DVec2> {
+    (0..flat.points.len())
+        .map(|i| match flat.boundary[i] {
+            true => flat.points[i],
+            false => wrap(area_and_centroid(flat, i).1, flat.period),
+        })
+        .collect()
 }
 
 /// Grid of `columns x rows` rectangles covering `[-a, a] x [-1, 1]`, 4-connected.
@@ -251,7 +255,7 @@ fn jitter_points(
 
 /// Voronoi dual of a counterclockwise triangulation: circumcenters as corners and, on an open
 /// border, the midpoints of the border edges and the convex border points.
-fn dual(
+pub(super) fn dual(
     points: Vec<DVec2>,
     boundary: Vec<bool>,
     triangles: &[[u32; 3]],

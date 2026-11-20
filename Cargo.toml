@@ -11,6 +11,7 @@ categories = ["game-development", "simulation"]
 
 [dependencies]
 bergraph = { git = "https://github.com/Berack96/bergraph", rev = "c754a8c", features = ["serde"] }
+delaunator = "1.1"
 glam = { version = "0.34", features = ["serde", "libm"] }
 libm = "0.2"
 noise = "0.9"

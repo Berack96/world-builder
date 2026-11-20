@@ -23,11 +23,7 @@ pub(super) fn generate(
         jitter_points(&mut points, &triangles, jitter, seed);
     }
     for _ in 0..lloyd_iterations {
-        let centers = dual::circumcenters(&points, &triangles);
-        let polygons = dual::polygons(&points, &triangles, &centers);
-        for (point, polygon) in points.iter_mut().zip(&polygons) {
-            *point = dual::area_and_centroid(*point, polygon, &centers).1;
-        }
+        dual::relax(&mut points, &triangles);
     }
     // Point 0 is an icosahedron corner, so a pentagon.
     let north = points[0];
@@ -69,7 +65,22 @@ fn rotate_to_north(from: DVec3, v: DVec3) -> DVec3 {
 }
 
 /// Renumbers the points along a Morton Z-order curve, so that close cells are close in memory.
-fn z_order(points: Vec<DVec3>, triangles: Vec<[u32; 3]>) -> (Vec<DVec3>, Vec<[u32; 3]>) {
+pub(super) fn z_order(points: Vec<DVec3>, triangles: Vec<[u32; 3]>) -> (Vec<DVec3>, Vec<[u32; 3]>) {
+    let order = z_order_permutation(&points);
+    let mut new_index = vec![0u32; points.len()];
+    for (new, &old) in order.iter().enumerate() {
+        new_index[old as usize] = new as u32;
+    }
+    let points = order.iter().map(|&old| points[old as usize]).collect();
+    let triangles = triangles
+        .into_iter()
+        .map(|t| t.map(|v| new_index[v as usize]))
+        .collect();
+    (points, triangles)
+}
+
+/// Old index of each point once sorted along a Morton Z-order curve.
+pub(super) fn z_order_permutation(points: &[DVec3]) -> Vec<u32> {
     let spread = |x: f64| {
         let mut v = (((x + 1.0) * 0.5).clamp(0.0, 1.0) * 1023.0) as u32;
         v = (v | (v << 16)) & 0x0300_00ff;
@@ -82,14 +93,5 @@ fn z_order(points: Vec<DVec3>, triangles: Vec<[u32; 3]>) -> (Vec<DVec3>, Vec<[u3
         let p = points[i as usize];
         (spread(p.x) | (spread(p.y) << 1) | (spread(p.z) << 2), i)
     });
-    let mut new_index = vec![0u32; points.len()];
-    for (new, &old) in order.iter().enumerate() {
-        new_index[old as usize] = new as u32;
-    }
-    let points = order.iter().map(|&old| points[old as usize]).collect();
-    let triangles = triangles
-        .into_iter()
-        .map(|t| t.map(|v| new_index[v as usize]))
-        .collect();
-    (points, triangles)
+    order
 }

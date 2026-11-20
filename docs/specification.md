@@ -67,7 +67,7 @@ pub enum Tessellation {
     /// Two-dimensional torus tessellated with periodic Poisson Disk Sampling + Voronoi.
     VoronoiTorus { max_cells: usize, aspect_ratio: f32 },
     /// Cylindrical ring tessellated with Poisson Disk Sampling periodic in longitude.
-    VoronoiRing { max_cells: usize, width_ratio: f32 },
+    VoronoiRing { max_cells: usize, width_ratio: f32, overshoot: f32 },
 }
 
 /// Metric and geometric graph of the world surface (SoA + CSR layout).
@@ -170,7 +170,7 @@ Every `Tessellation` variant must implement a deterministic constructor that fil
 | **`VoronoiSphere`** | $N \approx \text{max\_cells}$ points sampled with spherical Blue Noise | Unit sphere $S^2 \subset [-1, 1]^3$ (dual of a spherical Delaunay triangulation, valence typically $k \in [4, 9]$) | Geodesic arc length; no borders | $\phi_i = \frac{2}{\pi} \arcsin(p_{i,y})$ | Same as `GoldbergSphere` |
 | **`VoronoiPlane`** | $N \approx \text{max\_cells}$ points via 2D Poisson Disk in $[-a, a] \times [-1, 1]$ | Plane $z = 0$, $(x, y) \in [-a, a] \times [-1, 1]$ (Voronoi polygons clipped to the rectangle) | Euclidean distance $\Vert\vec{p}_i - \vec{p}_j\Vert_2$; cells clipped on the perimeter with `cell_is_boundary = true` | $\phi_i = p_{i,y}$ | $\vec{e}_{\text{east}} = (1, 0, 0)$, $\vec{e}_{\text{north}} = (0, 1, 0)$, $\vec{n}_i = (0, 0, 1)$ |
 | **`VoronoiTorus`** | $N \approx \text{max\_cells}$ points via periodic Poisson Disk on $[-a, a] \times [-1, 1]$ | Parametric coordinates $(u, v) \in [-a, a] \times [-1, 1]$ wrapping periodically on both axes | Euclidean distance with minimum image; no borders | $\phi_i = \cos(\pi \cdot v_i)$ | Same as `TorusHex` |
-| **`VoronoiRing`** | $N \approx \text{max\_cells}$ points via Poisson Disk periodic in $\theta$ | Cylinder of radius $1$: $(\cos\theta, y, \sin\theta)$, with $y_{\max}$ as in `RingHex` | Cylindrical distance $(\Delta\theta, \Delta y)$; periodic in $\theta$, `cell_is_boundary = true` at the borders $\pm y_{\max}$ | $\phi_i = y_i / y_{\max}$ | $\vec{e}_{\text{east}} = (-\sin\theta, 0, \cos\theta)$, $\vec{e}_{\text{north}} = (0, 1, 0)$ |
+| **`VoronoiRing`** | $N \approx \text{max\_cells}$ points via Poisson Disk periodic in $\theta$ | Cylinder of radius $1$: $(\cos\theta, y, \sin\theta)$, with $y_{\max} = \min(\pi \cdot \text{width\_ratio}, 1 + \text{overshoot})$ (free cells are cut, not squashed, past the overshoot) | Cylindrical distance $(\Delta\theta, \Delta y)$; periodic in $\theta$, `cell_is_boundary = true` at the borders $\pm y_{\max}$ | $\phi_i = y_i / y_{\max}$ | $\vec{e}_{\text{east}} = (-\sin\theta, 0, \cos\theta)$, $\vec{e}_{\text{north}} = (0, 1, 0)$ |
 
 On the torus the north vector flips across the bands $v = 0$ and $v = \pm 1$, where the latitude has its maximum and minimum: this keeps "north" pointing towards increasing $\phi_i$ everywhere, as walking through a pole does on a sphere.
 
@@ -348,10 +348,10 @@ Phases 1-5 build the whole pipeline on `GoldbergSphere`, the topology CivGame al
 
 ### Phase 6: Other Topologies
 
-* [ ] Implement `QuadSphere` (equi-angular spherical cube).
-* [x] Plate velocities as tangent vectors on planes, tori and rings, and noise sampled in 4D on the torus (§6.3).
+* [x] Implement `QuadSphere` (equi-angular spherical cube).
+* [X] Plate velocities as tangent vectors on planes, tori and rings, and noise sampled in 4D on the torus (§6.3).
 * [x] Implement `PlanarHex`, `PlanarSquare`, `TorusHex` and `RingHex` (with the `cell_is_boundary` flag and periodic wrapping).
-* [ ] Implement *Poisson Disk* / *Fibonacci lattice* sampling and the `delaunator` triangulation (with stereographic projection from a generator on the sphere and periodic replication on the torus/ring) for `VoronoiSphere`, `VoronoiPlane`, `VoronoiTorus` and `VoronoiRing`.
+* [x] Implement *Poisson Disk* / *Fibonacci lattice* sampling and the `delaunator` triangulation (with stereographic projection from a generator on the sphere and periodic replication on the torus/ring) for `VoronoiSphere`, `VoronoiPlane`, `VoronoiTorus` and `VoronoiRing`.
 
 ## 9. Porting from CivGame and worldengine
 

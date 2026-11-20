@@ -5,6 +5,8 @@ mod dual;
 mod flat;
 mod goldberg;
 mod icosphere;
+mod quad;
+mod voronoi;
 
 use bergraph::graph_edges::{AdjCsr, GraphEdgeStorage};
 use bergraph::graph_view::GraphView;
@@ -36,7 +38,7 @@ pub enum Tessellation {
         /// Perturbation of the generators, as a fraction of the mean cell distance.
         jitter: f32,
     },
-    /// Projected/relaxed spherical cube: quadrilateral cells + 8 vertices of valence 3.
+    /// Equi-angular projected spherical cube: quadrilateral cells + 8 vertices of valence 3.
     QuadSphere {
         /// Upper bound on the number of cells.
         max_cells: usize,
@@ -104,6 +106,9 @@ pub enum Tessellation {
         max_cells: usize,
         /// Width of the ring over its circumference.
         width_ratio: f32,
+        /// How far beyond `y = ±1` the borders may go: wider rings are cut to
+        /// `±(1 + overshoot)`, since free cells are never squashed.
+        overshoot: f32,
     },
 }
 
@@ -180,16 +185,16 @@ impl TryFrom<WorldGraphData> for WorldGraph {
 
 impl WorldGraph {
     /// Builds the graph of `tessellation`; `lloyd_iterations` overrides the default number of
-    /// Lloyd relaxation iterations (0 for regular grids, 1 for jittered ones), each one a pass
-    /// over every cell.
+    /// Lloyd relaxation iterations (0 for regular grids, 1 for jittered ones, 3 for Voronoi
+    /// ones), each one a pass over every cell; `QuadSphere` and `PlanarSquare` are never relaxed.
     ///
     /// Above [`DEFAULT_JITTER`] triangles can flip, more likely the more cells there are, and
     /// the build then fails with [`WorldgenError::DegenerateMesh`] for some seeds.
     ///
     /// # Errors
     ///
-    /// [`WorldgenError::InvalidParameter`] for out-of-range parameters or a tessellation not
-    /// implemented yet, [`WorldgenError::DegenerateMesh`] if the mesh breaks its invariants.
+    /// [`WorldgenError::InvalidParameter`] for out-of-range parameters,
+    /// [`WorldgenError::DegenerateMesh`] if the mesh breaks its invariants.
     pub fn new(
         tessellation: Tessellation,
         seed: u64,
@@ -202,6 +207,22 @@ impl WorldGraph {
                 reason: "must be in [0.0, 0.5)",
             }),
         };
+        let check_voronoi_cells = |max_cells: usize| {
+            if max_cells < 12 {
+                return Err(WorldgenError::InvalidParameter {
+                    name: "max_cells",
+                    reason: "too few cells for a Voronoi tessellation",
+                });
+            }
+            // About six half-edges per cell must fit the u32 edge ids.
+            if max_cells as u128 * 6 > u128::from(u32::MAX) {
+                return Err(WorldgenError::InvalidParameter {
+                    name: "max_cells",
+                    reason: "too many cells for u32 edge ids",
+                });
+            }
+            Ok(())
+        };
         let check_ratio = |name, ratio: f32| match ratio.is_finite() && ratio > 0.0 {
             true => Ok(f64::from(ratio)),
             false => Err(WorldgenError::InvalidParameter {
@@ -209,10 +230,44 @@ impl WorldGraph {
                 reason: "must be finite and positive",
             }),
         };
+        let check_overshoot = |overshoot: f32| match overshoot.is_finite() && overshoot >= 0.0 {
+            true => Ok(1.0 + f64::from(overshoot)),
+            false => Err(WorldgenError::InvalidParameter {
+                name: "overshoot",
+                reason: "must be finite and non-negative",
+            }),
+        };
         let lloyd = |jitter: f64| lloyd_iterations.unwrap_or(u32::from(jitter > 0.0));
+        let voronoi_flat = |max_cells: usize, half: DVec2, period: DVec2| {
+            check_voronoi_cells(max_cells)?;
+            voronoi::flat(half, period, max_cells, seed, lloyd_iterations.unwrap_or(3))
+        };
         let sqrt_3 = 3f64.sqrt();
         let (max_cells, jitter) = match tessellation {
             Tessellation::GoldbergSphere { max_cells, jitter } => (max_cells, jitter),
+            Tessellation::QuadSphere { max_cells } => {
+                if max_cells < 6 {
+                    return Err(WorldgenError::InvalidParameter {
+                        name: "max_cells",
+                        reason: "a QuadSphere has at least 6 cells",
+                    });
+                }
+                let side = (max_cells / 6).isqrt() as u128;
+                // Four half-edges per cell must fit the u32 edge ids.
+                if 6 * side * side * 4 > u128::from(u32::MAX) {
+                    return Err(WorldgenError::InvalidParameter {
+                        name: "max_cells",
+                        reason: "too many cells for u32 edge ids",
+                    });
+                }
+                return Self::from_sphere(tessellation, quad::generate(side as u32));
+            }
+            Tessellation::VoronoiSphere { max_cells } => {
+                check_voronoi_cells(max_cells)?;
+                let (points, triangles) =
+                    voronoi::sphere(max_cells, seed, lloyd_iterations.unwrap_or(3))?;
+                return Self::from_sphere(tessellation, dual::voronoi(points, &triangles)?);
+            }
             Tessellation::PlanarHex {
                 max_cells,
                 aspect_ratio,
@@ -262,19 +317,13 @@ impl WorldGraph {
                 jitter,
             } => {
                 let width_ratio = check_ratio("width_ratio", width_ratio)?;
-                if !(overshoot.is_finite() && overshoot >= 0.0) {
-                    return Err(WorldgenError::InvalidParameter {
-                        name: "overshoot",
-                        reason: "must be finite and non-negative",
-                    });
-                }
+                let y_limit = check_overshoot(overshoot)?;
                 let jitter = check_jitter(jitter)?;
                 // Regular hexagons: the width is (rows - 1) row steps, the circumference
                 // `columns` column steps.
                 let ratio = sqrt_3 / (2.0 * width_ratio);
                 let (columns, rows) = flat::grid_size(max_cells, ratio, 1, (3, 2))?;
                 let side = core::f64::consts::TAU / columns as f64;
-                let y_limit = 1.0 + f64::from(overshoot);
                 let y_regular = (rows - 1) as f64 * side * sqrt_3 / 4.0;
                 // Below 1/sqrt(3) of the regular spacing the hexagonal triangles stop being
                 // Delaunay; 0.6 keeps a margin.
@@ -290,11 +339,35 @@ impl WorldGraph {
                 let mesh = flat::hex(columns, rows, step, period, jitter, seed, lloyd(jitter))?;
                 return Self::from_flat(tessellation, mesh, flat::Surface::Ring { y_max });
             }
-            _ => {
-                return Err(WorldgenError::InvalidParameter {
-                    name: "tessellation",
-                    reason: "not implemented yet",
-                });
+            Tessellation::VoronoiPlane {
+                max_cells,
+                aspect_ratio,
+            } => {
+                let a = check_ratio("aspect_ratio", aspect_ratio)?;
+                let half = DVec2::new(a, 1.0);
+                let mesh = voronoi_flat(max_cells, half, DVec2::ZERO)?;
+                return Self::from_flat(tessellation, mesh, flat::Surface::Plane);
+            }
+            Tessellation::VoronoiTorus {
+                max_cells,
+                aspect_ratio,
+            } => {
+                let a = check_ratio("aspect_ratio", aspect_ratio)?;
+                let half = DVec2::new(a, 1.0);
+                let mesh = voronoi_flat(max_cells, half, 2.0 * half)?;
+                return Self::from_flat(tessellation, mesh, flat::Surface::Torus);
+            }
+            Tessellation::VoronoiRing {
+                max_cells,
+                width_ratio,
+                overshoot,
+            } => {
+                let y_regular = core::f64::consts::PI * check_ratio("width_ratio", width_ratio)?;
+                let y_max = y_regular.min(check_overshoot(overshoot)?);
+                let half = DVec2::new(core::f64::consts::PI, y_max);
+                let period = DVec2::new(core::f64::consts::TAU, 0.0);
+                let mesh = voronoi_flat(max_cells, half, period)?;
+                return Self::from_flat(tessellation, mesh, flat::Surface::Ring { y_max });
             }
         };
         check_jitter(jitter)?;
@@ -315,38 +388,28 @@ impl WorldGraph {
         let lloyd_iterations = lloyd_iterations.unwrap_or(u32::from(jitter > 0.0));
         let (points, triangles) =
             goldberg::generate(frequency as u32, f64::from(jitter), seed, lloyd_iterations);
-        Self::from_sphere(tessellation, &points, &triangles)
+        Self::from_sphere(tessellation, dual::voronoi(points, &triangles)?)
     }
 
-    /// Graph of the Voronoi dual of a spherical Delaunay triangulation with counterclockwise
-    /// triangles.
-    fn from_sphere(
-        tessellation: Tessellation,
-        points: &[DVec3],
-        triangles: &[[u32; 3]],
-    ) -> Result<Self, WorldgenError> {
-        let centers = dual::circumcenters(points, triangles);
-        let polygons = dual::polygons(points, triangles, &centers);
-
-        // Triangle on the left of each half-edge, looked up by binary search.
-        let mut left: Vec<((u32, u32), u32)> = triangles
+    /// Graph of a spherical mesh.
+    fn from_sphere(tessellation: Tessellation, mesh: dual::Mesh) -> Result<Self, WorldgenError> {
+        let dual::Mesh {
+            points,
+            corners: centers,
+            polygons,
+            edges: mesh_edges,
+        } = mesh;
+        let edges: Vec<_> = mesh_edges
             .iter()
-            .enumerate()
-            .flat_map(|(t, tri)| (0..3).map(move |k| ((tri[k], tri[(k + 1) % 3]), t as u32)))
+            .map(|e| {
+                (
+                    VertexId::new(e[0] as usize),
+                    VertexId::new(e[1] as usize),
+                    (),
+                )
+            })
             .collect();
-        left.sort_unstable();
-        let left_of = |a: u32, b: u32| {
-            left.binary_search_by_key(&(a, b), |&(edge, _)| edge)
-                .map(|i| left[i].1 as usize)
-                .map_err(|_| WorldgenError::DegenerateMesh("an edge borders one triangle only"))
-        };
-
-        let edges: Vec<_> = left
-            .iter()
-            .filter(|((a, b), _)| a < b)
-            .map(|&((a, b), _)| (VertexId::new(a as usize), VertexId::new(b as usize), ()))
-            .collect();
-        let (topology, _) = GraphBuilder::new()
+        let (topology, ids) = GraphBuilder::new()
             .with_vertices(vec![(); points.len()])
             .build_csr_undirected::<u32>(&edges)
             .map_err(|_| WorldgenError::InvalidParameter {
@@ -358,26 +421,17 @@ impl WorldGraph {
         let mut edge_distance = vec![0.0; half_edges];
         let mut edge_shared_length = vec![0.0; half_edges];
         let mut edge_direction = vec![Vec3::ZERO; half_edges];
-        for (i, &p) in points.iter().enumerate() {
-            for edge in topology.edges().of(VertexId::new(i)) {
-                let (a, b) = (i as u32, edge.to.id() as u32);
-                let q = points[b as usize];
-                let chord = q - p;
-                let (t, opposite) = (left_of(a, b)?, left_of(b, a)?);
-                // Delaunay: the far vertex of the opposite triangle lies outside the circumcircle.
-                let far = triangles[opposite]
-                    .into_iter()
-                    .find(|&v| v != a && v != b)
-                    .unwrap_or(a);
-                if centers[t].dot(points[far as usize]) > centers[t].dot(p) + 1e-12 {
-                    return Err(WorldgenError::DegenerateMesh(
-                        "the triangulation is not Delaunay",
-                    ));
-                }
-                let e = edge.key.id();
-                edge_distance[e] = dual::arc(p, q) as f32;
-                edge_shared_length[e] = dual::arc(centers[t], centers[opposite]) as f32;
-                edge_direction[e] = (chord - p * p.dot(chord)).normalize().as_vec3();
+        let csr = topology.edges();
+        for (&[a, b, x, y], &id) in mesh_edges.iter().zip(&ids) {
+            let (p, q) = (points[a as usize], points[b as usize]);
+            let distance = dual::arc(p, q) as f32;
+            let side = dual::arc(centers[x as usize], centers[y as usize]) as f32;
+            let twin = csr.twin(id).expect("the graph is undirected");
+            for (e, from, to) in [(id.id(), p, q), (twin.id(), q, p)] {
+                let chord = to - from;
+                edge_distance[e] = distance;
+                edge_shared_length[e] = side;
+                edge_direction[e] = (chord - from * from.dot(chord)).normalize().as_vec3();
             }
         }
 
@@ -385,7 +439,7 @@ impl WorldGraph {
         let mut cell_tangent_east = Vec::with_capacity(points.len());
         let mut cell_tangent_north = Vec::with_capacity(points.len());
         let mut cell_polygon_offsets = Vec::with_capacity(points.len() + 1);
-        let mut cell_polygon_vertices = Vec::with_capacity(triangles.len() * 3);
+        let mut cell_polygon_vertices = Vec::with_capacity(half_edges);
         cell_polygon_offsets.push(0);
         for (&p, polygon) in points.iter().zip(&polygons) {
             let n = polygon.len();
