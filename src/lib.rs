@@ -6,8 +6,10 @@ mod config;
 mod elevation;
 mod error;
 mod graph;
+mod hydrology;
 pub mod placement;
 mod quantile;
+mod sample;
 mod seed;
 mod tectonics;
 
@@ -16,4 +18,5 @@ pub use config::WorldgenConfig;
 pub use elevation::{ElevationConfig, ElevationLayer};
 pub use error::WorldgenError;
 pub use graph::{CellId, DEFAULT_JITTER, EdgeId, Tessellation, WorldGraph};
+pub use hydrology::{HydrologyConfig, HydrologyLayer};
 pub use tectonics::{BoundaryKind, Crust, TectonicsConfig, TectonicsLayer};

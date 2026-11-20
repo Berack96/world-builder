@@ -199,7 +199,7 @@ To support both the `jitter > 0` presets and the `Voronoi*` topologies without d
 * **Crust and Partitioning (`partition.rs`):** The crust is per cell, not per plate, as in Viitanen's model: a fractal noise field, thresholded at the area quantile that leaves `continental_fraction` of the surface continental, gives the continents independently of the plates, so coastlines do not follow plate margins. Plates grow from $P$ random seeds with a multi-source Dijkstra whose edge cost is $d_{ij}$ perturbed by coherent noise (jagged margins) and divided by a random growth weight per plate (uneven sizes); since the cost depends on the growing plate, this Dijkstra is written here rather than taken from `bergraph`.
 * **Kinematics (`mod.rs`):** Assignment to each plate of a rigid motion, its general direction only (plates are not moved):
   * On spherical topologies: Euler axis $\vec{\omega}_p$ and angular velocity; local velocity $\vec{v}_i = \vec{\omega}_p \times \vec{p}_i$.
-  * On planar/periodic topologies: 2D velocity vector $\vec{v}_p$ expressed in the tangent basis $(\vec{e}_{\text{east}}, \vec{e}_{\text{north}})$.
+  * On planar/periodic topologies: 2D velocity vector $\vec{v}_p$ expressed in the tangent basis $(\vec{e}_{\text{east}}, \vec{e}_{\text{north}})$; on the torus in the unflipped basis $(+u, +v)$, since the local one flips across $v = 0$ and $v = \pm 1$ and would reverse a plate straddling those bands.
 * **Margins and Uplift (`boundaries.rs`, `uplift.rs`):** Each pair of plates is classified once, from the relative velocity at the centroids of its margin cells on each side: convergent or divergent when the share of that velocity along the direction between the centroids exceeds `transform_threshold`, transform otherwise; its strength grows with the relative speed. Along the margin the landform depends on the crust of the two sides: continent against continent raises a wide collision range on both sides; oceanic against continental makes a trench on the oceanic side and a volcanic range inland on the continental side; oceanic against oceanic makes the side diving faster towards the margin subduct (trench) and the other raise an island arc; divergent oceanic crust raises a mid-ocean ridge, divergent continental crust sinks into a rift valley; transform margins add no relief. Each landform decays with the geodesic distance from its margin cells (Gaussian, or exponential for ridges), measured only inside the same plate, with widths and offsets in planet radii.
 
 ### Stage 3: Elevation Field and Oceans (`elevation/`)
@@ -216,7 +216,7 @@ To support both the `jitter > 0` presets and the `Voronoi*` topologies without d
 ### Stage 5: Hydrology (`hydrology/`)
 
 * **Resolution of Local Minima (`flood.rs`):** **Priority-Flood** on the graph with `bergraph`'s `PriorityFlood`, seeded from the ocean cells, with elevation as priority and ties broken by the lower `CellId` for full determinism. A depression becomes a real lake (endorheic or overflowing) or is filled as spurious according to the water balance of its basin: inflow from the precipitation of Stage 4 versus evaporation over the lake surface. If the world has no ocean, the lowest cell seeds the flood.
-* **Drainage and Discharge (`flow.rs`):** Every emerged cell drains towards the cell that flooded it (the `from` of the Priority-Flood), stored as `downstream: Option<EdgeId>`; reversing the flood order accumulates the discharge weighted by the area $A_i$ and the local precipitation. A cell is a river from the first cell above the discharge threshold whose elevation reaches the minimum source elevation, down to the mouth; Strahler order on the resulting forest.
+* **Drainage and Discharge (`flow.rs`):** Every emerged cell drains towards the cell that flooded it (the `from` of the Priority-Flood), stored as `downstream: Option<EdgeId>`; reversing the flood order accumulates the discharge weighted by the area $A_i$ and the local precipitation. A cell is a river from the first cell above the discharge threshold whose elevation reaches the minimum source elevation, down to the mouth, and each river is traced upstream along its largest tributary (off the lakes) while the discharge stays above a fraction of the threshold, so its source lies towards the high ground of the basin; Strahler order on the resulting forest.
 * **Lakes (`chain.rs`):** A lake is a connected set of flooded cells at the same water level, stored as a per-cell lake id and water level, not as links between cells. Lakes with no river in or out are removed. Thin arms of a lake become rivers: the core is the set of lake cells on a cycle of the lake component (edges that are not `bergraph` `Bridges`), the arms hanging off it by bridges are straightened into descending river paths when they have both an inflow and an outflow.
 * **Outlet Carving and Smoothing (`carve.rs`, `smooth.rs`):** Spurious depressions get a descending channel carved from their spill point (Barnes et al. 2014, priority-flood "by carving"), with a maximum drop per cell so it does not cut through real coastal relief, and never below sea level. A smoothing pass lowers the residual lakes and their river network by an amount that decreases with the distance from the lake. Drainage and lakes are recomputed after each of the two passes.
 * **Climate Update:** After carving and lake formation, temperature and humidity are recomputed on the cells whose elevation changed and around the lakes (lapse rate, lake evaporation); hydrology is not run again.
@@ -239,7 +239,7 @@ The library does not place resources, fauna, ruins or spawn points: those rules 
 When writing the Rust modules, strictly respect the following legal separation:
 
 * **`Mindwerks/worldengine` (MIT License):** Usable as a direct reference for porting to Rust (keeping the MIT copyright header in the derived files) for:
-  * *Priority-Flood* and *flow accumulation* (`hydrology/`).
+  * Nothing for `hydrology/`: worldengine traces rivers from random droplets by steepest descent and A*, with no *Priority-Flood* and no flow accumulation, so hydrology follows CivGame (§9).
   * Moisture capacity curve over temperature (`climate/humidity.rs`); worldengine has no winds, no moisture advection and no rain shadow.
   * Biome classification matrices (`biome.rs`).
 * **`Mindwerks/plate-tectonics` (LGPL-3.0 License):** **Copying or translating its C++ source code is strictly forbidden**: a translation to Rust would be a derivative work and would have to be distributed under the LGPL-3.0. Its algorithm, a raster simulation where plates move and collide on a heightmap, is described in Lauri Viitanen's thesis *Physically Based Terrain Generation: Procedural Heightmap Generation Using Plate Tectonics* (2012). The algorithm and its ideas are reused, the code is not: before implementing `tectonics/` and the uplift of `elevation/`, reading the thesis and the algorithm's description is mandatory, to understand how plates interact (collision, subduction, rifting) and how mountain ranges and trenches form. The implementation is clean room: it is written from the thesis, and the C++ source is not read. The library does not simulate moving plates: it needs only each plate's general direction of motion, which decides where mountains and abysses form along the margins (§4, Stage 2).
@@ -334,9 +334,9 @@ Phases 1-5 build the whole pipeline on `GoldbergSphere`, the topology CivGame al
 
 ### Phase 4: Hydrology, Biomes and Regions
 
-* [ ] Implement `hydrology/flood.rs` (deterministic *Priority-Flood* through `bergraph` and lake water balance, calibrating Stage 4's evaporation over land, which is the potential evaporation of open water).
-* [ ] Implement `hydrology/flow.rs` and `hydrology/chain.rs` (discharge accumulation weighted by $A_i$, river visibility, lakes and the straightening of their arms).
-* [ ] Implement `hydrology/carve.rs` and `hydrology/smooth.rs` (outlet carving and residual lake smoothing), followed by the climate update.
+* [x] Implement `hydrology/flood.rs` (deterministic *Priority-Flood* through `bergraph` and lake water balance, calibrating Stage 4's evaporation over land, which is the potential evaporation of open water).
+* [x] Implement `hydrology/flow.rs` and `hydrology/chain.rs` (discharge accumulation weighted by $A_i$, river visibility, lakes and the straightening of their arms).
+* [x] Implement `hydrology/carve.rs` and `hydrology/smooth.rs` (outlet carving and residual lake smoothing), followed by the climate update.
 * [ ] Implement `biome.rs` (default table, replaceable) and `region.rs` (geographic region segmentation).
 
 ### Phase 5: Placement Helpers and Validation
@@ -349,7 +349,7 @@ Phases 1-5 build the whole pipeline on `GoldbergSphere`, the topology CivGame al
 ### Phase 6: Other Topologies
 
 * [x] Implement `QuadSphere` (equi-angular spherical cube).
-* [ ] Plate velocities as tangent vectors on planes, tori and rings, and noise sampled in 4D on the torus (§6.3).
+* [X] Plate velocities as tangent vectors on planes, tori and rings, and noise sampled in 4D on the torus (§6.3).
 * [x] Implement `PlanarHex`, `PlanarSquare`, `TorusHex` and `RingHex` (with the `cell_is_boundary` flag and periodic wrapping).
 * [x] Implement *Poisson Disk* / *Fibonacci lattice* sampling and the `delaunator` triangulation (with stereographic projection from a generator on the sphere and periodic replication on the torus/ring) for `VoronoiSphere`, `VoronoiPlane`, `VoronoiTorus` and `VoronoiRing`.
 

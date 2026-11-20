@@ -1,11 +1,11 @@
-//! Plate tectonics: continental crust, plate partition, Euler-pole motion, margin
-//! classification and the signed uplift that elevation builds on.
+//! Plate tectonics: continental crust, plate partition, plate motion, margin classification
+//! and the signed uplift that elevation builds on.
 
 mod boundaries;
 mod partition;
 mod uplift;
 
-use glam::Vec3;
+use glam::{DVec2, DVec3, Vec2, Vec3};
 use rand_core::SeedableRng;
 use rand_pcg::Pcg64;
 use serde::{Deserialize, Serialize};
@@ -148,10 +148,19 @@ pub enum BoundaryKind {
     Convergent,
 }
 
+/// Rigid motion of each plate.
+enum Motion {
+    /// Unit Euler poles on spherical topologies.
+    Euler(Vec<DVec3>),
+    /// Unit velocities in the tangent basis on planar and periodic topologies.
+    Planar(Vec<DVec2>),
+}
+
 /// Output of the tectonics stage, per plate and per cell.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TectonicsLayer {
     plate_euler_pole: Vec<Vec3>,
+    plate_velocity: Vec<Vec2>,
     cell_plate: Vec<u16>,
     cell_continentality: Vec<f32>,
     cell_boundary: Vec<Option<BoundaryKind>>,
@@ -163,39 +172,47 @@ impl TectonicsLayer {
     ///
     /// # Errors
     ///
-    /// [`WorldgenError::InvalidParameter`] if `config` is out of range or `graph` is not a
-    /// sphere: plate motion on planes, tori and rings is not modeled yet.
+    /// [`WorldgenError::InvalidParameter`] if `config` is out of range.
     pub fn generate(
         graph: &WorldGraph,
         config: &TectonicsConfig,
         seed: u64,
     ) -> Result<Self, WorldgenError> {
-        if !matches!(
-            graph.tessellation(),
-            Tessellation::GoldbergSphere { .. }
-                | Tessellation::QuadSphere { .. }
-                | Tessellation::VoronoiSphere { .. }
-        ) {
-            return Err(WorldgenError::InvalidParameter {
-                name: "tessellation",
-                reason: "tectonics supports only spherical topologies",
-            });
-        }
         config.validate(graph.cell_count())?;
         let mut rng = Pcg64::seed_from_u64(seed::sub_seed(seed, seed::TECTONICS));
 
         let continentality = partition::continentality(graph, config, &mut rng);
         let cell_plate = partition::grow_plates(graph, config, &mut rng);
-        let plate_euler_pole: Vec<_> = (0..config.plate_count)
-            .map(|_| seed::unit_vector(&mut rng))
-            .collect();
+        let spherical = matches!(
+            graph.tessellation(),
+            Tessellation::GoldbergSphere { .. }
+                | Tessellation::QuadSphere { .. }
+                | Tessellation::VoronoiSphere { .. }
+        );
+        let motion = if spherical {
+            Motion::Euler(
+                (0..config.plate_count)
+                    .map(|_| seed::unit_vector(&mut rng))
+                    .collect(),
+            )
+        } else {
+            Motion::Planar(
+                (0..config.plate_count)
+                    .map(|_| seed::unit_vector_2d(&mut rng))
+                    .collect(),
+            )
+        };
         let continental: Vec<bool> = continentality.iter().map(|&c| c > 0.0).collect();
-        let margins =
-            boundaries::classify(graph, config, &cell_plate, &plate_euler_pole, &continental);
+        let margins = boundaries::classify(graph, config, &cell_plate, &motion, &continental);
         let cell_uplift = uplift::uplift(graph, config, &cell_plate, &margins.sources);
 
+        let (plate_euler_pole, plate_velocity) = match motion {
+            Motion::Euler(poles) => (poles.iter().map(|p| p.as_vec3()).collect(), Vec::new()),
+            Motion::Planar(v) => (Vec::new(), v.iter().map(|v| v.as_vec2()).collect()),
+        };
         Ok(Self {
-            plate_euler_pole: plate_euler_pole.iter().map(|p| p.as_vec3()).collect(),
+            plate_euler_pole,
+            plate_velocity,
             cell_plate,
             cell_continentality: continentality,
             cell_boundary: margins.cell_boundary,
@@ -205,13 +222,20 @@ impl TectonicsLayer {
 
     /// Number of plates.
     pub fn plate_count(&self) -> usize {
-        self.plate_euler_pole.len()
+        self.plate_euler_pole.len().max(self.plate_velocity.len())
     }
 
-    /// Euler pole of each plate, a unit angular velocity: the velocity at a point `p` of the
-    /// unit sphere is `pole.cross(p)`.
+    /// Euler pole of each plate on spherical topologies, a unit angular velocity: the velocity
+    /// at a point `p` of the unit sphere is `pole.cross(p)`. Empty on other topologies.
     pub fn plate_euler_pole(&self) -> &[Vec3] {
         &self.plate_euler_pole
+    }
+
+    /// Unit velocity of each plate on planar and periodic topologies, as east and north
+    /// components of the tangent basis; on the torus, of the basis where it is not flipped.
+    /// Empty on spherical topologies.
+    pub fn plate_velocity(&self) -> &[Vec2] {
+        &self.plate_velocity
     }
 
     /// Plate of each cell.
