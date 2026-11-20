@@ -1,6 +1,7 @@
 //! Elevation: crust freeboard, tectonic uplift and fractal detail, relaxed, with the sea level
 //! set by area and the result normalized around it.
 
+mod erosion;
 mod field;
 mod ocean;
 
@@ -58,6 +59,18 @@ pub struct ElevationConfig {
     pub outlier_clip_fraction: f32,
     /// Smallest raw height above sea level that maps to the top of the land scale.
     pub relief_span: f32,
+    /// Iterations of the fluvial erosion that carves branching valleys; 0 skips it.
+    pub erosion_iterations: u32,
+    /// Relative amplitude, in `[0, 1]`, of the per-cell noise on the uplift that the erosion
+    /// amplifies into branching valleys.
+    pub erosion_uplift_noise: f32,
+    /// Depth of the valleys carved along the drainage, per unit of the logarithm of the
+    /// drained area, at height 1; it scales with the square of the height.
+    pub valley_depth: f32,
+    /// Sediment a cell carries per unit of slope and of the square root of its drained area.
+    pub sediment_capacity: f32,
+    /// Passes of sediment transport down the drainage; 0 skips it.
+    pub sediment_passes: u32,
 }
 
 impl Default for ElevationConfig {
@@ -83,6 +96,11 @@ impl Default for ElevationConfig {
             detail_extreme_fraction: 0.15,
             outlier_clip_fraction: 0.005,
             relief_span: 0.8,
+            erosion_iterations: 20,
+            erosion_uplift_noise: 0.8,
+            valley_depth: 0.6,
+            sediment_capacity: 0.3,
+            sediment_passes: 2,
         }
     }
 }
@@ -96,6 +114,7 @@ impl ElevationConfig {
         let fractions = [
             ("relaxation_strength", self.relaxation_strength),
             ("detail_extreme_fraction", self.detail_extreme_fraction),
+            ("erosion_uplift_noise", self.erosion_uplift_noise),
         ];
         for (name, value) in fractions {
             if !(0.0..=1.0).contains(&value) {
@@ -119,6 +138,8 @@ impl ElevationConfig {
             ("continental_freeboard", self.continental_freeboard),
             ("active_margin_height", self.active_margin_height),
             ("active_margin_distance", self.active_margin_distance),
+            ("valley_depth", self.valley_depth),
+            ("sediment_capacity", self.sediment_capacity),
             ("shelf_width", self.shelf_width),
             ("noise_frequency", self.noise_frequency),
             ("noise_persistence", self.noise_persistence),
@@ -133,6 +154,12 @@ impl ElevationConfig {
             if !(0.0..=MAX_PARAMETER).contains(&value) {
                 return invalid(name, "must be in [0, 1000]");
             }
+        }
+        if self.erosion_iterations > MAX_PARAMETER as u32 {
+            return invalid("erosion_iterations", "must be at most 1000");
+        }
+        if self.sediment_passes > MAX_PARAMETER as u32 {
+            return invalid("sediment_passes", "must be at most 1000");
         }
         if !(1..=MAX_OCTAVES).contains(&self.noise_octaves) {
             return invalid("noise_octaves", "must be in [1, 16]");
@@ -198,7 +225,7 @@ impl ElevationLayer {
                 ((value - from) / (to - from)).clamp(0.0, 1.0)
             }
         };
-        let cell_elevation: Vec<f32> = raw
+        let mut cell_elevation: Vec<f32> = raw
             .iter()
             .map(|&v| {
                 if v > sea {
@@ -208,6 +235,7 @@ impl ElevationLayer {
                 }
             })
             .collect();
+        erosion::erode(graph, &mut cell_elevation, config, rng.next_u32());
         let cell_is_ocean = ocean::ocean(graph, tectonics, &cell_elevation);
         Ok(Self {
             cell_elevation,
