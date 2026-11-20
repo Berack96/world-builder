@@ -23,7 +23,7 @@ fn world(seed: u64, config: &HydrologyConfig) -> (WorldGraph, ElevationLayer, Hy
 /// Lower river threshold than the default, for denser networks on small worlds.
 fn dense() -> HydrologyConfig {
     let mut config = HydrologyConfig::default();
-    config.river_threshold = 0.005;
+    config.river_threshold = 0.03;
     config
 }
 

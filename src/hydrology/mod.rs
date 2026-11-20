@@ -24,7 +24,8 @@ const NONE: u32 = u32::MAX;
 #[serde(default)]
 pub struct HydrologyConfig {
     /// Discharge a cell needs to be a river, as the area draining into it at the mean
-    /// precipitation over land.
+    /// precipitation over land, in units of the surface area divided by the square root of the
+    /// cell count.
     pub river_threshold: f32,
     /// Elevation a river must rise at, so no river is born at sea level.
     pub river_source_min_elevation: f32,
@@ -46,8 +47,8 @@ pub struct HydrologyConfig {
 impl Default for HydrologyConfig {
     fn default() -> Self {
         Self {
-            // Matches CivGame's river density at its resolution; its 40 cells would be 0.03.
-            river_threshold: 0.015,
+            // Leaves about 2% of the land as rivers.
+            river_threshold: 0.28,
             river_source_min_elevation: 5.0 / 127.0,
             river_head_fraction: 0.25,
             lake_evaporation_ratio: 1.5,
@@ -170,6 +171,10 @@ impl HydrologyLayer {
         } else {
             0.0
         };
+        // The river share of the land stays about the same at every resolution: drainage
+        // networks grow finer tributaries as cells get smaller.
+        let surface: f32 = areas.iter().sum();
+        let threshold = config.river_threshold * surface / libm::sqrtf(n as f32) * mean_rain;
         let water = Water {
             is_ocean,
             rain: (0..n)
@@ -184,9 +189,9 @@ impl HydrologyLayer {
             evaporation: (0..n)
                 .map(|i| areas[i] * scale * climate.cell_evaporation()[i])
                 .collect(),
-            threshold: config.river_threshold * mean_rain,
+            threshold,
             min_source: config.river_source_min_elevation,
-            head: config.river_head_fraction * config.river_threshold * mean_rain,
+            head: config.river_head_fraction * threshold,
         };
 
         let mut cell_elevation = elevation.cell_elevation().to_vec();
