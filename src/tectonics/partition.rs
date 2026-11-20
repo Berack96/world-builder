@@ -3,11 +3,12 @@
 use std::cmp::Ordering;
 use std::collections::BinaryHeap;
 
-use noise::{Fbm, MultiFractal, NoiseFn, OpenSimplex};
+use noise::{Fbm, MultiFractal, OpenSimplex};
 use rand_core::Rng;
 use rand_pcg::Pcg64;
 
 use super::TectonicsConfig;
+use crate::sample::NoiseDomain;
 use crate::{CellId, WorldGraph, quantile, seed};
 
 /// Lowest factor the warp noise may scale an edge cost by, so that it never vanishes.
@@ -22,10 +23,11 @@ pub(super) fn continentality(
     let noise = Fbm::<OpenSimplex>::new(rng.next_u32())
         .set_octaves(config.continent_noise_octaves as usize)
         .set_frequency(f64::from(config.continent_noise_frequency));
+    let domain = NoiseDomain::new(graph);
     let values: Vec<f32> = graph
         .cell_position()
         .iter()
-        .map(|p| noise.get(p.as_dvec3().to_array()) as f32)
+        .map(|&p| domain.get(&noise, p, 1.0) as f32)
         .collect();
     // At a fraction of 1 the quantile is the lowest value, which `> 0` would leave oceanic.
     let threshold = if config.continental_fraction >= 1.0 {
@@ -93,11 +95,12 @@ pub(super) fn grow_plates(
     let warp = OpenSimplex::new(rng.next_u32());
     let frequency = f64::from(config.boundary_warp_frequency);
     let strength = f64::from(config.boundary_warp_strength);
+    let domain = NoiseDomain::new(graph);
     let warp_factor: Vec<f64> = graph
         .cell_position()
         .iter()
-        .map(|p| {
-            let sample = warp.get((p.as_dvec3() * frequency).to_array());
+        .map(|&p| {
+            let sample = domain.get(&warp, p, frequency);
             (1.0 + strength * sample).max(MIN_WARP_FACTOR)
         })
         .collect();

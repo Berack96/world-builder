@@ -9,6 +9,7 @@ mod graph;
 mod hydrology;
 pub mod placement;
 mod quantile;
+mod sample;
 mod seed;
 mod tectonics;
 

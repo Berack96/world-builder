@@ -1,9 +1,10 @@
 //! Raw elevation field: crust freeboard, uplift and fractal detail, then relaxation and the
 //! extra detail on mountains and sea floors.
 
-use noise::{Fbm, MultiFractal, NoiseFn, OpenSimplex};
+use noise::{Fbm, MultiFractal, OpenSimplex};
 
 use super::ElevationConfig;
+use crate::sample::NoiseDomain;
 use crate::{CellId, TectonicsLayer, WorldGraph, quantile};
 
 fn smoothstep(edge0: f32, edge1: f32, x: f32) -> f32 {
@@ -28,14 +29,15 @@ pub(super) fn raw(
         .set_persistence(f64::from(config.noise_persistence))
         .set_lacunarity(f64::from(config.noise_lacunarity));
     let shelf = config.shelf_width;
+    let domain = NoiseDomain::new(graph);
     graph
         .cell_position()
         .iter()
         .zip(tectonics.cell_continentality())
         .zip(tectonics.cell_uplift())
-        .map(|((p, &continentality), &uplift)| {
+        .map(|((&p, &continentality), &uplift)| {
             let base = config.continental_freeboard * smoothstep(-shelf, shelf, continentality);
-            let detail = noise.get(p.as_dvec3().to_array()) as f32;
+            let detail = domain.get(&noise, p, 1.0) as f32;
             let weight = config.noise_weight / (1.0 + config.tectonic_dominance * uplift.abs());
             base + uplift + weight * detail
         })
@@ -76,11 +78,11 @@ pub(super) fn add_extreme_detail(
     let floor = quantile::area_quantile(raw, areas, config.detail_extreme_fraction);
     let noise = OpenSimplex::new(noise_seed);
     let frequency = f64::from(config.detail_noise_frequency);
-    for (value, p) in raw.iter_mut().zip(graph.cell_position()) {
+    let domain = NoiseDomain::new(graph);
+    for (value, &p) in raw.iter_mut().zip(graph.cell_position()) {
         if *value < mountain && *value > floor {
             continue;
         }
-        *value +=
-            config.detail_noise_weight * noise.get((p.as_dvec3() * frequency).to_array()) as f32;
+        *value += config.detail_noise_weight * domain.get(&noise, p, frequency) as f32;
     }
 }

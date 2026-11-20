@@ -244,6 +244,85 @@ fn invalid_config_is_rejected() {
     }
 }
 
+#[test]
+fn the_pipeline_runs_on_flat_topologies() {
+    let tessellations = [
+        Tessellation::PlanarHex {
+            max_cells: 5000,
+            aspect_ratio: 1.5,
+            jitter: DEFAULT_JITTER,
+        },
+        Tessellation::PlanarSquare {
+            max_cells: 5000,
+            aspect_ratio: 1.5,
+        },
+        Tessellation::RingHex {
+            max_cells: 5000,
+            width_ratio: 0.3,
+            overshoot: 0.2,
+            jitter: DEFAULT_JITTER,
+        },
+    ];
+    for tessellation in tessellations {
+        let graph = WorldGraph::new(tessellation, 2, None).unwrap();
+        let tectonics = TectonicsLayer::generate(&graph, &TectonicsConfig::default(), 2).unwrap();
+        let elevation =
+            ElevationLayer::generate(&graph, &tectonics, &ElevationConfig::default(), 2).unwrap();
+        let climate = ClimateLayer::generate(&graph, &elevation, &ClimateConfig::default(), 2)
+            .unwrap_or_else(|e| panic!("{tessellation:?}: {e:?}"));
+        let fields = [
+            climate.cell_temperature(),
+            climate.cell_precipitation(),
+            climate.cell_humidity(),
+        ];
+        assert!(
+            fields.iter().all(|f| f.iter().all(|v| v.is_finite())),
+            "{tessellation:?}"
+        );
+    }
+}
+
+#[test]
+fn torus_fields_are_seamless() {
+    let a = 1.5;
+    let tessellation = Tessellation::TorusHex {
+        max_cells: 20000,
+        aspect_ratio: a,
+        jitter: DEFAULT_JITTER,
+    };
+    let graph = WorldGraph::new(tessellation, 3, None).unwrap();
+    let tectonics = TectonicsLayer::generate(&graph, &TectonicsConfig::default(), 3).unwrap();
+    let elevation =
+        ElevationLayer::generate(&graph, &tectonics, &ElevationConfig::default(), 3).unwrap();
+    let climate = ClimateLayer::generate(&graph, &elevation, &ClimateConfig::default(), 3).unwrap();
+    let position = graph.cell_position();
+    let crosses_seam = |i: usize, j: usize| {
+        (position[i].x - position[j].x).abs() > a || (position[i].y - position[j].y).abs() > 1.0
+    };
+    let fields = [
+        ("continentality", tectonics.cell_continentality()),
+        ("uplift", tectonics.cell_uplift()),
+        ("elevation", elevation.cell_elevation()),
+        ("temperature", climate.cell_temperature()),
+    ];
+    for (name, field) in fields {
+        // Mean and largest jump between neighbors, across the seams and elsewhere.
+        let mut jumps = [(0.0f32, 0usize, 0.0f32); 2];
+        for i in 0..graph.cell_count() as usize {
+            for (_, j) in graph.neighbors(CellId(i as u32)) {
+                let jump = (field[i] - field[j.0 as usize]).abs();
+                let entry = &mut jumps[usize::from(crosses_seam(i, j.0 as usize))];
+                *entry = (entry.0 + jump, entry.1 + 1, entry.2.max(jump));
+            }
+        }
+        let [(sum, count, max), (seam_sum, seam_count, seam_max)] = jumps;
+        assert!(seam_count > 0);
+        let (mean, seam_mean) = (sum / count as f32, seam_sum / seam_count as f32);
+        assert!(seam_mean < 2.0 * mean, "{name}: {seam_mean} vs {mean}");
+        assert!(seam_max <= max, "{name}: {seam_max} vs {max}");
+    }
+}
+
 fn with<T: Default>(change: impl FnOnce(&mut T)) -> T {
     let mut value = T::default();
     change(&mut value);

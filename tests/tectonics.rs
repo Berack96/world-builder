@@ -115,20 +115,86 @@ fn invalid_config_is_rejected() {
     }
 }
 
+fn flat_graphs() -> Vec<WorldGraph> {
+    let tessellations = [
+        Tessellation::PlanarHex {
+            max_cells: 5000,
+            aspect_ratio: 1.5,
+            jitter: DEFAULT_JITTER,
+        },
+        Tessellation::PlanarSquare {
+            max_cells: 5000,
+            aspect_ratio: 1.5,
+        },
+        Tessellation::TorusHex {
+            max_cells: 5000,
+            aspect_ratio: 1.5,
+            jitter: DEFAULT_JITTER,
+        },
+        Tessellation::RingHex {
+            max_cells: 5000,
+            width_ratio: 0.3,
+            overshoot: 0.2,
+            jitter: DEFAULT_JITTER,
+        },
+    ];
+    tessellations
+        .into_iter()
+        .map(|t| WorldGraph::new(t, 1, None).unwrap())
+        .collect()
+}
+
 #[test]
-fn flat_topologies_are_rejected() {
-    let plane = Tessellation::PlanarSquare {
-        max_cells: 500,
-        aspect_ratio: 1.0,
-    };
-    let graph = WorldGraph::new(plane, 0, None).unwrap();
-    assert!(matches!(
-        TectonicsLayer::generate(&graph, &TectonicsConfig::default(), 0),
-        Err(WorldgenError::InvalidParameter {
-            name: "tessellation",
-            ..
-        })
-    ));
+fn flat_topologies_raise_margins_and_landforms() {
+    let config = with(|c: &mut TectonicsConfig| c.transform_threshold = 0.3);
+    for graph in flat_graphs() {
+        let name = format!("{:?}", graph.tessellation());
+        let layer = TectonicsLayer::generate(&graph, &config, 11).unwrap();
+        assert!(layer.plate_euler_pole().is_empty(), "{name}");
+        assert_eq!(layer.plate_count(), config.plate_count as usize, "{name}");
+        assert!(
+            layer
+                .plate_velocity()
+                .iter()
+                .all(|v| (v.length() - 1.0).abs() < 1e-5),
+            "{name}"
+        );
+        // Open borders are not margins: only a neighbor on another plate makes one.
+        let plate = layer.cell_plate();
+        for i in 0..graph.cell_count() {
+            let on_margin = graph
+                .neighbors(CellId(i))
+                .any(|(_, j)| plate[j.0 as usize] != plate[i as usize]);
+            assert_eq!(
+                layer.cell_boundary()[i as usize].is_some(),
+                on_margin,
+                "{name}"
+            );
+        }
+        let kinds = layer.cell_boundary();
+        assert!(kinds.contains(&Some(BoundaryKind::Convergent)), "{name}");
+        assert!(kinds.contains(&Some(BoundaryKind::Divergent)), "{name}");
+        let uplift = layer.cell_uplift();
+        assert!(uplift.iter().all(|u| u.is_finite()), "{name}");
+        assert!(
+            uplift.iter().any(|&u| u > 0.1) && uplift.iter().any(|&u| u < -0.1),
+            "{name}"
+        );
+    }
+}
+
+#[test]
+fn same_seed_same_plates_on_flat_topologies() {
+    let config = TectonicsConfig::default();
+    for graph in flat_graphs() {
+        let a = TectonicsLayer::generate(&graph, &config, 5).unwrap();
+        let b = TectonicsLayer::generate(&graph, &config, 5).unwrap();
+        let c = TectonicsLayer::generate(&graph, &config, 6).unwrap();
+        assert_eq!(a.plate_velocity(), b.plate_velocity());
+        assert_eq!(a.cell_plate(), b.cell_plate());
+        assert_eq!(a.cell_uplift(), b.cell_uplift());
+        assert_ne!(a.cell_plate(), c.cell_plate());
+    }
 }
 
 #[test]
