@@ -18,7 +18,7 @@ use rand_pcg::Pcg64;
 use serde::{Deserialize, Serialize};
 
 use crate::tectonics::MAX_PARAMETER;
-use crate::{CellId, EdgeId, ElevationLayer, WorldGraph, WorldgenError, seed};
+use crate::{CellId, EdgeId, ElevationLayer, HydrologyLayer, WorldGraph, WorldgenError, seed};
 
 /// Bound of the updates of [`Transport::advect`], in total, as a multiple of the cell count.
 const MAX_SWEEPS: u64 = 2_000;
@@ -269,6 +269,64 @@ impl ClimateLayer {
             cell_precipitation: moisture.precipitation,
             cell_evaporation: moisture.evaporation,
         })
+    }
+
+    /// Updates the climate after `hydrology` reshaped the terrain of `elevation`: the lapse
+    /// rate on the cells whose surface changed, and the moisture cycle with the lakes
+    /// evaporating like the sea. Hydrology is not run again. Call it once, on the climate
+    /// `hydrology` was generated from: the lapse rate is applied relative to `elevation`.
+    ///
+    /// # Errors
+    ///
+    /// [`WorldgenError::InvalidParameter`] if `config` is out of range or a layer was generated
+    /// on another graph, [`WorldgenError::NotConverged`] if the moisture advection does not
+    /// settle.
+    pub fn update(
+        &mut self,
+        graph: &WorldGraph,
+        elevation: &ElevationLayer,
+        hydrology: &HydrologyLayer,
+        config: &ClimateConfig,
+    ) -> Result<(), WorldgenError> {
+        config.validate()?;
+        let n = graph.cell_count() as usize;
+        if self.cell_temperature.len() != n
+            || elevation.cell_elevation().len() != n
+            || hydrology.cell_water_level().len() != n
+        {
+            return Err(WorldgenError::InvalidParameter {
+                name: "hydrology",
+                reason: "the layers were generated on another graph",
+            });
+        }
+        let is_ocean = elevation.cell_is_ocean();
+        let surface: Vec<f32> = hydrology
+            .cell_water_level()
+            .iter()
+            .map(|&h| h.max(0.0))
+            .collect();
+        let mut temperature = self.cell_temperature.clone();
+        for i in (0..n).filter(|&i| !is_ocean[i]) {
+            let before = elevation.cell_elevation()[i].max(0.0);
+            temperature[i] += config.elevation_lapse * (before - surface[i]);
+        }
+        let is_water: Vec<bool> = (0..n)
+            .map(|i| is_ocean[i] || hydrology.cell_lake()[i].is_some())
+            .collect();
+        let moisture = humidity::moisture(
+            graph,
+            config,
+            &temperature,
+            &surface,
+            &is_water,
+            &self.cell_wind,
+            &Transport::new(graph, &self.cell_wind),
+        )?;
+        self.cell_temperature = temperature;
+        self.cell_humidity = moisture.humidity;
+        self.cell_precipitation = moisture.precipitation;
+        self.cell_evaporation = moisture.evaporation;
+        Ok(())
     }
 
     /// Annual mean insolation of each cell, relative to the planet's mean.
