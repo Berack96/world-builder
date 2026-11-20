@@ -204,7 +204,7 @@ To support both the `jitter > 0` presets and the `Voronoi*` topologies without d
 
 ### Stage 3: Elevation Field and Oceans (`elevation/`)
 
-* **Field Composition (`field.rs`):** Continental freeboard sloping over a shelf across the edge of the continental crust, plus the tectonic uplift, plus fBm noise damped where the uplift is strong; relaxation towards the neighbor mean weighted by $l_{ij} / d_{ij}$; extra high-frequency noise on the highest and lowest area fractions only.
+* **Field Composition (`field.rs`):** Continental freeboard sloping over a shelf across the edge of the continental crust, plus the tectonic uplift, plus ranges along the active continental margins, plus fBm noise damped where the uplift is strong. Since the crust is per cell and independent of the plates, plate margins rarely follow the coasts; an active margin is the edge of the continental crust where its plate moves it towards the ocean (the cosine between the plate velocity and the direction out of the continent above a threshold), and gets a Gaussian range at a geodesic distance inland, added only to cells above the sea level of the field without the ranges so the land area and the sea level stay as they were, so continents get coastal ranges on their leading edge and lowland basins behind them, while trailing edges stay passive; relaxation towards the neighbor mean weighted by $l_{ij} / d_{ij}$; extra high-frequency noise on the highest and lowest area fractions only.
 * **Sea Level and Normalization (`mod.rs`, `ocean.rs`):** Sea level found as a quantile on the cumulative area $\sum A_i$, to match exactly `ocean_ratio`; elevations normalized to $(0, 1]$ above it and $[-1, 0]$ below, clipping a small area fraction of outliers at each end. Cells below sea level are ocean when connected, below sea level, to oceanic crust; the others are inland depressions left to hydrology.
 
 ### Stage 4: Climate and Circulation (`climate/`)
@@ -325,6 +325,7 @@ Phases 1-5 build the whole pipeline on `GoldbergSphere`, the topology CivGame al
 * [x] Implement the tangential velocity field per plate (Euler rotations for spheres).
 * [x] Implement `tectonics/boundaries.rs` and `tectonics/uplift.rs` (collision, subduction with trench and arc, ridges, rifts and geodesic decay).
 * [x] Implement `elevation/` (`field.rs`, area-quantile sea level, normalization, `ocean.rs`).
+* [x] Ranges along the active continental margins in `elevation/field.rs`.
 
 ### Phase 3: Climate and Currents
 
@@ -370,7 +371,7 @@ Phases 1-5 build the whole pipeline on `GoldbergSphere`, the topology CivGame al
 | `tectonics/partition.rs` | `tectonics/partition.rs` | Noise-warped weighted growth, cost scaled by $d_{ij}$; crust per cell from noise instead of one kind per plate (Viitanen) |
 | `tectonics/boundaries.rs` | `tectonics/boundaries.rs` | Per plate pair classification and strength; the landform chosen per margin cell by the crust on both sides (Viitanen) |
 | `tectonics/uplift.rs` | `tectonics/uplift.rs` | Gaussian decay profiles on geodesic distances in planet radii, inside the margin's own plate |
-| `elevation/` | `elevation/` | Field composition, relaxation, extreme detail, normalization, ocean quantile on area; coastline noise and freeboard blending are not needed with per-cell crust, droplet erosion is left to hydrology; worldengine's ocean flood-fill from the sea gives the ocean mask |
+| `elevation/` | `elevation/` | Field composition, relaxation, extreme detail, normalization, ocean quantile on area; coastline noise and freeboard blending are not needed with per-cell crust, active margin ranges are new (CivGame's per-plate crust puts subduction ranges on the coasts by itself), droplet erosion is left to hydrology; worldengine's ocean flood-fill from the sea gives the ocean mask |
 | `climate/` | `climate/` | Wind bands with smooth transitions on `cell_tangent_east/north`, temperature, humidity, currents |
 | `hydrology/flow.rs` | `hydrology/flow.rs` | Flood replaced by `bergraph`'s `PriorityFlood`; accumulation and river visibility kept |
 | `hydrology/carve.rs`, `smooth.rs` | same names | Outlet carving and residual lake smoothing, on `f32` elevations |
