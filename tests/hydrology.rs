@@ -111,6 +111,25 @@ fn rivers_descend() {
 }
 
 #[test]
+fn river_heads_climb_their_largest_tributary() {
+    let mut untraced = HydrologyConfig::default();
+    untraced.river_head_fraction = 1.0;
+    let (graph, _, short) = world(4, &untraced);
+    let (_, _, long) = world(4, &HydrologyConfig::default());
+    let down = downstream(&graph, &long);
+    let (short, long) = (short.cell_is_river(), long.cell_is_river());
+    assert!((0..short.len()).all(|i| !short[i] || long[i]));
+    let added: Vec<usize> = (0..long.len()).filter(|&i| long[i] && !short[i]).collect();
+    assert!(!added.is_empty());
+    for i in added {
+        let mut cell = i;
+        while !short[cell] {
+            cell = down[cell].expect("a traced head drains into its river");
+        }
+    }
+}
+
+#[test]
 fn lake_water_levels_are_consistent() {
     let mut lakes = 0;
     for seed in [1, 2, 3, 4] {
@@ -179,12 +198,13 @@ fn rejects_out_of_range_parameters() {
     let elevation =
         ElevationLayer::generate(&graph, &tectonics, &ElevationConfig::default(), 1).unwrap();
     let climate = ClimateLayer::generate(&graph, &elevation, &ClimateConfig::default(), 1).unwrap();
-    let cases: [fn(&mut HydrologyConfig); 7] = [
+    let cases: [fn(&mut HydrologyConfig); 8] = [
         |c| c.carve_max_drop = 1.5,
         |c| c.smoothing_depth = -0.1,
         |c| c.smoothing_distance = 0.0,
         |c| c.river_threshold = -1.0,
         |c| c.river_source_min_elevation = 2.0,
+        |c| c.river_head_fraction = 1.5,
         |c| c.lake_evaporation_ratio = f32::NAN,
         |c| c.river_threshold = 1e9,
     ];

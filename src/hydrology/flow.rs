@@ -49,16 +49,19 @@ pub(super) fn accumulate(order: &[u32], down: &[u32], lake: &[u32], water: &[f32
 }
 
 /// Cells from the first one whose discharge reaches `threshold` at an elevation of at least
-/// `min_source`, down to the mouth.
+/// `min_source`, down to the mouth, and up from there along the largest tributary off the lakes
+/// while its discharge reaches `head`.
 pub(super) fn visible(
     order: &[u32],
     down: &[u32],
     discharge: &[f32],
     elevation: &[f32],
+    lake: &[u32],
     is_ocean: &[bool],
-    (threshold, min_source): (f32, f32),
+    (threshold, min_source, head): (f32, f32, f32),
 ) -> Vec<bool> {
     let mut visible = vec![false; down.len()];
+    let mut largest = vec![NONE; down.len()];
     for &c in order {
         let c = c as usize;
         if is_ocean[c] {
@@ -66,8 +69,22 @@ pub(super) fn visible(
         }
         visible[c] |= discharge[c] >= threshold && elevation[c] >= min_source;
         let t = down[c];
-        if visible[c] && t != NONE && !is_ocean[t as usize] {
-            visible[t as usize] = true;
+        if t == NONE || is_ocean[t as usize] {
+            continue;
+        }
+        let t = t as usize;
+        visible[t] |= visible[c];
+        let l = largest[t];
+        if lake[c] == NONE && (l == NONE || discharge[c].total_cmp(&discharge[l as usize]).is_gt())
+        {
+            largest[t] = c as u32;
+        }
+    }
+    // Downstream first, so each head keeps climbing.
+    for &c in order.iter().rev() {
+        let l = largest[c as usize];
+        if visible[c as usize] && l != NONE && discharge[l as usize] >= head {
+            visible[l as usize] = true;
         }
     }
     visible

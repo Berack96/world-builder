@@ -28,6 +28,9 @@ pub struct HydrologyConfig {
     pub river_threshold: f32,
     /// Elevation a river must rise at, so no river is born at sea level.
     pub river_source_min_elevation: f32,
+    /// Discharge, as a fraction of `river_threshold`, down to which a river is traced upstream
+    /// along its largest tributary, so it starts towards the high ground of its basin.
+    pub river_head_fraction: f32,
     /// Mean evaporation of a lake surface over land, as a multiple of the mean precipitation
     /// over land: scales the climate's potential evaporation in the lake water balance.
     pub lake_evaporation_ratio: f32,
@@ -46,6 +49,7 @@ impl Default for HydrologyConfig {
             // Matches CivGame's river density at its resolution; its 40 cells would be 0.03.
             river_threshold: 0.015,
             river_source_min_elevation: 5.0 / 127.0,
+            river_head_fraction: 0.25,
             lake_evaporation_ratio: 1.5,
             carve_max_drop: 5.0 / 127.0,
             smoothing_depth: 3.0 / 127.0,
@@ -62,6 +66,7 @@ impl HydrologyConfig {
                 "river_source_min_elevation",
                 self.river_source_min_elevation,
             ),
+            ("river_head_fraction", self.river_head_fraction),
             ("carve_max_drop", self.carve_max_drop),
             ("smoothing_depth", self.smoothing_depth),
         ];
@@ -95,6 +100,7 @@ struct Water<'a> {
     evaporation: Vec<f32>,
     threshold: f32,
     min_source: f32,
+    head: f32,
 }
 
 /// Key of `value` whose unsigned order is the [`f32::total_cmp`] order.
@@ -180,6 +186,7 @@ impl HydrologyLayer {
                 .collect(),
             threshold: config.river_threshold * mean_rain,
             min_source: config.river_source_min_elevation,
+            head: config.river_head_fraction * config.river_threshold * mean_rain,
         };
 
         let mut cell_elevation = elevation.cell_elevation().to_vec();
@@ -247,8 +254,9 @@ impl HydrologyLayer {
             &down,
             &cell_discharge,
             &elevation,
+            &lake,
             water.is_ocean,
-            (water.threshold, water.min_source),
+            (water.threshold, water.min_source, water.head),
         );
         for (i, d) in cell_discharge.iter_mut().enumerate() {
             *d = if water.is_ocean[i] { 0.0 } else { d.max(0.0) };
