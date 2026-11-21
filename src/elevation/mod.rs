@@ -22,6 +22,16 @@ pub struct ElevationConfig {
     pub continental_freeboard: f32,
     /// Half-width, in continentality units, of the slope from oceanic to continental crust.
     pub shelf_width: f32,
+    /// Height of the ranges along active continental margins, where the plate moves the crust
+    /// towards the ocean; 0 skips them.
+    pub active_margin_height: f32,
+    /// Geodesic distance inland, in planet radii, of the crest of those ranges.
+    pub active_margin_distance: f32,
+    /// Geodesic half-width, in planet radii, of those ranges.
+    pub active_margin_width: f32,
+    /// Smallest cosine between the plate motion and the direction out of the continent for a
+    /// margin to be active.
+    pub active_margin_threshold: f32,
     /// Base frequency of the fractal detail noise.
     pub noise_frequency: f32,
     /// Octaves of the fractal detail noise.
@@ -56,6 +66,10 @@ impl Default for ElevationConfig {
             ocean_ratio: 0.7,
             continental_freeboard: 0.5,
             shelf_width: 0.05,
+            active_margin_height: 0.3,
+            active_margin_distance: 0.04,
+            active_margin_width: 0.03,
+            active_margin_threshold: 0.5,
             noise_frequency: 1.3,
             noise_octaves: 3,
             noise_persistence: 0.5,
@@ -95,8 +109,16 @@ impl ElevationConfig {
                 "must be in [0, min(ocean_ratio, 1 - ocean_ratio))",
             );
         }
+        if !(-1.0..=1.0).contains(&self.active_margin_threshold) {
+            return invalid("active_margin_threshold", "must be in [-1, 1]");
+        }
+        if !(0.001..=MAX_PARAMETER).contains(&self.active_margin_width) {
+            return invalid("active_margin_width", "must be in [0.001, 1000]");
+        }
         let non_negative = [
             ("continental_freeboard", self.continental_freeboard),
+            ("active_margin_height", self.active_margin_height),
+            ("active_margin_distance", self.active_margin_distance),
             ("shelf_width", self.shelf_width),
             ("noise_frequency", self.noise_frequency),
             ("noise_persistence", self.noise_persistence),

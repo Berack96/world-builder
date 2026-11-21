@@ -75,6 +75,29 @@ fn same_seed_same_elevation() {
 }
 
 #[test]
+fn active_margins_raise_the_continental_edge() {
+    let flat = with(|c: &mut ElevationConfig| c.active_margin_height = 0.0);
+    let mut raised = 0;
+    for seed in [1, 2, 3] {
+        let (graph, tectonics, without) = world(seed, &flat);
+        let (_, _, with_ranges) = world(seed, &ElevationConfig::default());
+        let oceanic: Vec<CellId> = (0..graph.cell_count())
+            .map(CellId)
+            .filter(|&c| tectonics.crust(c) == Crust::Oceanic)
+            .collect();
+        let distance = world_builder::placement::distance_from(&graph, &oceanic).unwrap();
+        let edge: Vec<usize> = (0..distance.len())
+            .filter(|&i| distance[i] > 0.0 && distance[i] < 0.08)
+            .collect();
+        let mean = |layer: &ElevationLayer| {
+            edge.iter().map(|&i| layer.cell_elevation()[i]).sum::<f32>() / edge.len() as f32
+        };
+        raised += usize::from(mean(&with_ranges) > mean(&without));
+    }
+    assert_eq!(raised, 3);
+}
+
+#[test]
 fn invalid_config_is_rejected() {
     let tessellation = Tessellation::GoldbergSphere {
         max_cells: 500,
@@ -90,6 +113,9 @@ fn invalid_config_is_rejected() {
         with(|c: &mut ElevationConfig| c.outlier_clip_fraction = 0.5),
         with(|c: &mut ElevationConfig| c.noise_octaves = 0),
         with(|c: &mut ElevationConfig| c.noise_weight = f32::INFINITY),
+        with(|c: &mut ElevationConfig| c.active_margin_width = 0.0),
+        with(|c: &mut ElevationConfig| c.active_margin_threshold = 1.5),
+        with(|c: &mut ElevationConfig| c.active_margin_height = -0.1),
     ] {
         assert!(matches!(
             ElevationLayer::generate(&graph, &tectonics, &config, 0),

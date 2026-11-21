@@ -4,6 +4,7 @@
 use noise::{Fbm, MultiFractal, OpenSimplex};
 
 use super::ElevationConfig;
+use crate::placement::distance_from;
 use crate::sample::NoiseDomain;
 use crate::{CellId, TectonicsLayer, WorldGraph, quantile};
 
@@ -15,8 +16,10 @@ fn smoothstep(edge0: f32, edge1: f32, x: f32) -> f32 {
     t * t * (3.0 - 2.0 * t)
 }
 
-/// Freeboard sloping from oceanic to continental crust, plus uplift, plus fractal detail
-/// damped where the uplift is strong so that ranges keep their shape.
+/// Freeboard sloping from oceanic to continental crust, plus uplift and active margin ranges,
+/// plus fractal detail damped where the uplift is strong so that ranges keep their shape. The
+/// ranges only raise cells above the sea level of the field without them, though relaxation
+/// still spreads them onto part of the shelf.
 pub(super) fn raw(
     graph: &WorldGraph,
     tectonics: &TectonicsLayer,
@@ -30,7 +33,7 @@ pub(super) fn raw(
         .set_lacunarity(f64::from(config.noise_lacunarity));
     let shelf = config.shelf_width;
     let domain = NoiseDomain::new(graph);
-    graph
+    let mut raw: Vec<f32> = graph
         .cell_position()
         .iter()
         .zip(tectonics.cell_continentality())
@@ -40,6 +43,65 @@ pub(super) fn raw(
             let detail = domain.get(&noise, p, 1.0) as f32;
             let weight = config.noise_weight / (1.0 + config.tectonic_dominance * uplift.abs());
             base + uplift + weight * detail
+        })
+        .collect();
+    let sea = quantile::area_quantile(&raw, graph.cell_area(), config.ocean_ratio);
+    for (value, range) in raw
+        .iter_mut()
+        .zip(active_margin_ranges(graph, tectonics, config))
+    {
+        if *value > sea {
+            *value += range;
+        }
+    }
+    raw
+}
+
+/// Gaussian ranges on the continental crust, centred `active_margin_distance` inland from the
+/// oceanic cells its plate moves towards: the leading edge of a continent over subducting
+/// ocean, like the Andes; trailing edges stay passive margins.
+fn active_margin_ranges(
+    graph: &WorldGraph,
+    tectonics: &TectonicsLayer,
+    config: &ElevationConfig,
+) -> Vec<f32> {
+    let n = graph.cell_count() as usize;
+    if config.active_margin_height == 0.0 {
+        return vec![0.0; n];
+    }
+    let continentality = tectonics.cell_continentality();
+    let motion = |j: usize| {
+        let plate = tectonics.cell_plate()[j] as usize;
+        match tectonics.plate_euler_pole().get(plate) {
+            Some(pole) => pole.cross(graph.cell_position()[j]).normalize_or_zero(),
+            None => {
+                let v = tectonics.plate_velocity()[plate];
+                // The torus flips its basis where north.y = -1: the velocity is in the unflipped one.
+                let (east, north) = (graph.cell_tangent_east()[j], graph.cell_tangent_north()[j]);
+                (east * v.x + north * v.y) * north.y
+            }
+        }
+    };
+    let active: Vec<CellId> = (0..n)
+        .filter(|&i| {
+            continentality[i] <= 0.0
+                && graph.neighbors(CellId(i as u32)).any(|(e, j)| {
+                    let j = j.0 as usize;
+                    let outward = -graph.edge_direction()[e.id()];
+                    continentality[j] > 0.0
+                        && motion(j).dot(outward) > config.active_margin_threshold
+                })
+        })
+        .map(|i| CellId(i as u32))
+        .collect();
+    let distance = distance_from(graph, &active).expect("active margins are cells of the graph");
+    (0..n)
+        .map(|i| {
+            if continentality[i] <= 0.0 {
+                return 0.0;
+            }
+            let x = (distance[i] - config.active_margin_distance) / config.active_margin_width;
+            config.active_margin_height * libm::expf(-x * x)
         })
         .collect()
 }
