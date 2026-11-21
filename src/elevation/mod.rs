@@ -59,6 +59,9 @@ pub struct ElevationConfig {
     pub outlier_clip_fraction: f32,
     /// Smallest raw height above sea level that maps to the top of the land scale.
     pub relief_span: f32,
+    /// Smallest share of the sea area a connected sea needs to be ocean; smaller enclosed seas,
+    /// except the largest sea, are left to hydrology as depressions.
+    pub min_ocean_fraction: f32,
     /// Iterations of the fluvial erosion that carves branching valleys; 0 skips it.
     pub erosion_iterations: u32,
     /// Relative amplitude, in `[0, 1]`, of the per-cell noise on the uplift that the erosion
@@ -96,6 +99,7 @@ impl Default for ElevationConfig {
             detail_extreme_fraction: 0.15,
             outlier_clip_fraction: 0.005,
             relief_span: 0.8,
+            min_ocean_fraction: 0.05,
             erosion_iterations: 20,
             erosion_uplift_noise: 0.8,
             valley_depth: 0.6,
@@ -115,6 +119,7 @@ impl ElevationConfig {
             ("relaxation_strength", self.relaxation_strength),
             ("detail_extreme_fraction", self.detail_extreme_fraction),
             ("erosion_uplift_noise", self.erosion_uplift_noise),
+            ("min_ocean_fraction", self.min_ocean_fraction),
         ];
         for (name, value) in fractions {
             if !(0.0..=1.0).contains(&value) {
@@ -235,7 +240,8 @@ impl ElevationLayer {
             })
             .collect();
         erosion::erode(graph, &mut cell_elevation, config, rng.next_u32());
-        let cell_is_ocean = ocean::ocean(graph, tectonics, &cell_elevation);
+        let cell_is_ocean =
+            ocean::ocean(graph, tectonics, &cell_elevation, config.min_ocean_fraction);
         Ok(Self {
             cell_elevation,
             cell_is_ocean,
