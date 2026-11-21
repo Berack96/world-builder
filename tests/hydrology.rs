@@ -255,3 +255,38 @@ fn the_climate_follows_the_new_terrain_and_lakes() {
     assert!(changed > 0);
     assert_ne!(after.cell_precipitation(), before.cell_precipitation());
 }
+
+#[test]
+fn lakes_grow_as_lake_evaporation_drops() {
+    for seed in 1..=6 {
+        let mut previous = 0;
+        for ratio in [1.5, 1.0, 0.5] {
+            let mut config = HydrologyConfig::default();
+            config.lake_evaporation_ratio = ratio;
+            let (_, _, hydrology) = world(seed, &config);
+            let lakes = hydrology.cell_lake().iter().filter(|l| l.is_some()).count();
+            assert!(
+                lakes >= previous,
+                "seed {seed}: {lakes} lake cells at {ratio}, {previous} before"
+            );
+            previous = lakes;
+        }
+    }
+}
+
+#[test]
+fn lake_outlets_carry_a_river() {
+    for seed in 1..=6 {
+        let (graph, _, hydrology) = world(seed, &HydrologyConfig::default());
+        let down = downstream(&graph, &hydrology);
+        let lake = hydrology.cell_lake();
+        for i in (0..lake.len()).filter(|&i| lake[i].is_some()) {
+            if let Some(j) = down[i].filter(|&j| lake[j] != lake[i] && lake[j].is_none()) {
+                assert!(
+                    hydrology.cell_is_river()[j],
+                    "seed {seed}: lake outlet {i} -> {j}"
+                );
+            }
+        }
+    }
+}
