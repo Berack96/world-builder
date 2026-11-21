@@ -103,6 +103,34 @@ fn small_enclosed_seas_are_not_ocean() {
 }
 
 #[test]
+fn seas_reaching_the_edge_of_a_plane_stay_ocean() {
+    let tessellation = Tessellation::PlanarHex {
+        max_cells: 5000,
+        aspect_ratio: 2.0,
+        jitter: DEFAULT_JITTER,
+    };
+    let every_sea = with(|c: &mut ElevationConfig| c.min_ocean_fraction = 0.0);
+    let mut edge_cells = 0;
+    for seed in 1..=6 {
+        let graph = WorldGraph::new(tessellation, seed, None).unwrap();
+        let tectonics =
+            TectonicsLayer::generate(&graph, &TectonicsConfig::default(), seed).unwrap();
+        let all = ElevationLayer::generate(&graph, &tectonics, &every_sea, seed).unwrap();
+        let ocean = ElevationLayer::generate(&graph, &tectonics, &ElevationConfig::default(), seed)
+            .unwrap();
+        let (all, ocean) = (all.cell_is_ocean(), ocean.cell_is_ocean());
+        for i in (0..all.len()).filter(|&i| all[i] && graph.cell_is_boundary()[i]) {
+            assert!(
+                ocean[i],
+                "seed {seed}: sea cell {i} on the edge left out of the ocean"
+            );
+            edge_cells += 1;
+        }
+    }
+    assert!(edge_cells > 0);
+}
+
+#[test]
 fn same_seed_same_elevation() {
     let config = ElevationConfig::default();
     assert_eq!(

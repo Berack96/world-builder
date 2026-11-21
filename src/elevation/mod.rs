@@ -60,7 +60,8 @@ pub struct ElevationConfig {
     /// Smallest raw height above sea level that maps to the top of the land scale.
     pub relief_span: f32,
     /// Smallest share of the sea area a connected sea needs to be ocean; smaller enclosed seas,
-    /// except the largest sea, are left to hydrology as depressions.
+    /// except the largest and those reaching the edge of the map, are left to hydrology as
+    /// depressions.
     pub min_ocean_fraction: f32,
     /// Iterations of the fluvial erosion that carves branching valleys; 0 skips it.
     pub erosion_iterations: u32,

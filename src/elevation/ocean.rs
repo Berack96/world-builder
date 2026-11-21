@@ -30,22 +30,26 @@ pub(super) fn ocean(
 }
 
 /// Leaves out of the ocean every connected sea below `min_fraction` of the sea area, except
-/// the largest, so enclosed basins go to hydrology as depressions.
+/// the largest and those reaching the edge of the map, which go on beyond it, so enclosed
+/// basins go to hydrology as depressions.
 fn drop_small_seas(graph: &WorldGraph, ocean: &mut [bool], min_fraction: f32) {
     let areas = graph.cell_area();
+    let edge = graph.cell_is_boundary();
     let mut sea = vec![u32::MAX; ocean.len()];
     let mut sea_area: Vec<f32> = Vec::new();
+    let mut open = Vec::new();
     let mut stack = Vec::new();
     for start in 0..ocean.len() {
         if !ocean[start] || sea[start] != u32::MAX {
             continue;
         }
         let id = sea_area.len() as u32;
-        let mut area = 0.0;
+        let (mut area, mut reaches_edge) = (0.0, false);
         sea[start] = id;
         stack.push(start);
         while let Some(c) = stack.pop() {
             area += areas[c];
+            reaches_edge |= edge[c];
             for (_, j) in graph.neighbors(CellId(c as u32)) {
                 let j = j.0 as usize;
                 if ocean[j] && sea[j] == u32::MAX {
@@ -55,14 +59,13 @@ fn drop_small_seas(graph: &WorldGraph, ocean: &mut [bool], min_fraction: f32) {
             }
         }
         sea_area.push(area);
+        open.push(reaches_edge);
     }
     let total: f32 = sea_area.iter().sum();
     let largest = sea_area.iter().copied().fold(0.0, f32::max);
     for (is_ocean, &id) in ocean.iter_mut().zip(&sea) {
-        if *is_ocean
-            && sea_area[id as usize] < largest
-            && sea_area[id as usize] < min_fraction * total
-        {
+        let id = id as usize;
+        if *is_ocean && !open[id] && sea_area[id] < largest && sea_area[id] < min_fraction * total {
             *is_ocean = false;
         }
     }
