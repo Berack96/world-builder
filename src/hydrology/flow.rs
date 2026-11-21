@@ -73,7 +73,8 @@ pub(super) fn visible(
             continue;
         }
         let t = t as usize;
-        visible[t] |= visible[c];
+        // A lake's outflow is a river, however much of its inflow the lake evaporates.
+        visible[t] |= visible[c] || (lake[c] != NONE && lake[t] != lake[c]);
         let l = largest[t];
         if lake[c] == NONE && (l == NONE || discharge[c].total_cmp(&discharge[l as usize]).is_gt())
         {
