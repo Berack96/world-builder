@@ -66,6 +66,9 @@ pub struct ClimateConfig {
     pub rain_distance: f32,
     /// Extra rain where the wind climbs, per unit of slope along the wind.
     pub rain_shadow_strength: f32,
+    /// Share of the rain over land that evaporates back into the air passing over it (soil,
+    /// plants, rivers), in `[0, 0.95]`: it carries moisture further inland.
+    pub land_recycling: f32,
     /// Rate, per planet radius of wind path, at which air over open water moves towards its
     /// moisture capacity.
     pub evaporation_rate: f32,
@@ -89,6 +92,8 @@ impl Default for ClimateConfig {
             coastal_current_strength: 0.3,
             rain_distance: 0.3,
             rain_shadow_strength: 0.6,
+            // About the share of land rain that evapotranspiration returns to the air on Earth.
+            land_recycling: 0.6,
             evaporation_rate: 10.0,
         }
     }
@@ -127,6 +132,9 @@ impl ClimateConfig {
             if !(0.0..=1.0).contains(&value) {
                 return invalid(name, "must be in [0, 1]");
             }
+        }
+        if !(0.0..=0.95).contains(&self.land_recycling) {
+            return invalid("land_recycling", "must be in [0, 0.95]");
         }
         let non_negative = [
             ("seasonal_amplitude", self.seasonal_amplitude),
