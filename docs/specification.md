@@ -224,7 +224,7 @@ To support both the `jitter > 0` presets and the `Voronoi*` topologies without d
 
 ### Stage 6: Biomes and Geographic Regions (`biome.rs`, `region.rs`)
 
-* **Biome Classification (`biome.rs`):** Deterministic mapping based on temperature, precipitation, altitude, sea depth and the presence of rivers/lakes. The library ships a default classification table; consumers can replace it with their own table or classification function.
+* **Biome Classification (`biome.rs`):** A replaceable table of biomes, each with a surface (land, ocean, lake or any) and `[min, max]` ranges of annual mean temperature, air humidity and elevation (sea depth below 0). A cell takes the biome whose surface and ranges hold it; among several, the one whose temperature range is centred closest to the cell's temperature wins, then humidity, then elevation, then the first in the table; a table that leaves a cell without a biome is rejected. Then cells whose neighbors are more than half of one other biome that fits their surface take it, sweeping the cells in order until nothing changes, so the result is stable under the same rule (every change adds agreeing neighbor pairs, so the sweeps end). The default table is Whittaker-style: oceans by depth and sea ice, lakes, mountains, and the land below them by temperature belts split by humidity.
 * **Region Segmentation (`region.rs`):** Grouping with a graph flood-fill of land masses, oceans, mountain ranges, drainage basins and biome macro-areas, assigning each region a `RegionId`, its total area and topological metadata.
 
 ### Stage 7: Placement Helpers (`placement.rs`)
@@ -341,7 +341,8 @@ Phases 1-5 build the whole pipeline on `GoldbergSphere`, the topology CivGame al
 * [x] Implement `hydrology/flood.rs` (deterministic *Priority-Flood* through `bergraph` and lake water balance, calibrating Stage 4's evaporation over land, which is the potential evaporation of open water).
 * [x] Implement `hydrology/flow.rs` and `hydrology/chain.rs` (discharge accumulation weighted by $A_i$, river visibility, lakes and the straightening of their arms).
 * [x] Implement `hydrology/carve.rs` and `hydrology/smooth.rs` (outlet carving and residual lake smoothing), followed by the climate update.
-* [ ] Implement `biome.rs` (default table, replaceable) and `region.rs` (geographic region segmentation).
+* [x] Implement `biome.rs` (default table, replaceable).
+* [ ] Implement `region.rs` (geographic region segmentation).
 
 ### Phase 5: Placement Helpers and Validation
 
