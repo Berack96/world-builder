@@ -34,7 +34,8 @@ fn sea_level_leaves_the_configured_ocean_area() {
 
 #[test]
 fn elevation_is_normalized_around_sea_level() {
-    let (_, _, elevation) = world(9, &ElevationConfig::default());
+    let unaltered = with(|c: &mut ElevationConfig| c.erosion_iterations = 0);
+    let (_, _, elevation) = world(9, &unaltered);
     let e = elevation.cell_elevation();
     assert!(e.iter().all(|&v| (-1.0..=1.0).contains(&v)));
     assert!(e.contains(&1.0) && e.contains(&-1.0));
@@ -98,6 +99,36 @@ fn active_margins_raise_the_continental_edge() {
 }
 
 #[test]
+fn erosion_keeps_the_coast() {
+    let unaltered = with(|c: &mut ElevationConfig| c.erosion_iterations = 0);
+    for seed in [1, 2] {
+        let (_, _, before) = world(seed, &unaltered);
+        let (_, _, after) = world(seed, &ElevationConfig::default());
+        assert_eq!(before.cell_is_ocean(), after.cell_is_ocean());
+        let (before, after) = (before.cell_elevation(), after.cell_elevation());
+        assert!((0..before.len()).all(|i| (after[i] > 0.0) == (before[i] > 0.0)));
+        assert!((0..before.len()).any(|i| after[i] < before[i]));
+        assert!((0..before.len()).any(|i| after[i] > before[i]));
+    }
+}
+
+#[test]
+fn erosion_adds_no_depressions() {
+    let unaltered = with(|c: &mut ElevationConfig| c.erosion_iterations = 0);
+    let (graph, _, before) = world(3, &unaltered);
+    let (_, _, after) = world(3, &ElevationConfig::default());
+    let drains = |height: &[f32], i: usize| {
+        graph
+            .neighbors(CellId(i as u32))
+            .any(|(_, j)| height[j.0 as usize] <= height[i])
+    };
+    let (before, after) = (before.cell_elevation(), after.cell_elevation());
+    for i in (0..before.len()).filter(|&i| before[i] > 0.0 && drains(before, i)) {
+        assert!(drains(after, i), "cell {i} became a depression");
+    }
+}
+
+#[test]
 fn invalid_config_is_rejected() {
     let tessellation = Tessellation::GoldbergSphere {
         max_cells: 500,
@@ -116,6 +147,8 @@ fn invalid_config_is_rejected() {
         with(|c: &mut ElevationConfig| c.active_margin_width = 0.0),
         with(|c: &mut ElevationConfig| c.active_margin_threshold = 1.5),
         with(|c: &mut ElevationConfig| c.active_margin_height = -0.1),
+        with(|c: &mut ElevationConfig| c.erosion_uplift_noise = 1.5),
+        with(|c: &mut ElevationConfig| c.erosion_iterations = 5000),
     ] {
         assert!(matches!(
             ElevationLayer::generate(&graph, &tectonics, &config, 0),
