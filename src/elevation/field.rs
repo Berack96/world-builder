@@ -18,8 +18,8 @@ fn smoothstep(edge0: f32, edge1: f32, x: f32) -> f32 {
 
 /// Freeboard sloping from oceanic to continental crust, plus uplift and active margin ranges,
 /// plus fractal detail damped where the uplift is strong so that ranges keep their shape. The
-/// ranges only raise cells already above the sea level of the field without them, so they
-/// leave the land area, and with it the sea level, as it was.
+/// ranges only raise cells above the sea level of the field without them, though relaxation
+/// still spreads them onto part of the shelf.
 pub(super) fn raw(
     graph: &WorldGraph,
     tectonics: &TectonicsLayer,
