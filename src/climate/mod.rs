@@ -266,6 +266,7 @@ impl ClimateLayer {
             is_ocean,
             &cell_wind,
             &air,
+            None,
         )?;
         Ok(Self {
             cell_insolation,
@@ -329,6 +330,7 @@ impl ClimateLayer {
             &is_water,
             &self.cell_wind,
             &Transport::new(graph, &self.cell_wind),
+            Some(&self.cell_humidity),
         )?;
         self.cell_temperature = temperature;
         self.cell_humidity = moisture.humidity;
@@ -463,6 +465,7 @@ impl Transport {
     /// [`MAX_SWEEPS`] times the cell count updates.
     pub(super) fn advect(
         &self,
+        mut value: Vec<f32>,
         mut update: impl FnMut(usize, f32, f32, f32) -> f32,
     ) -> Result<Vec<f32>, WorldgenError> {
         // Gauss-Seidel sweeps in upwind order over the active cells only: a cell is recomputed
@@ -476,10 +479,9 @@ impl Transport {
             active[words - 1] = (1 << (cell_count % 64)) - 1;
         }
         let mut next_active = vec![0u64; words];
-        let mut value = vec![0.0f32; cell_count];
         // Value each cell last propagated downstream: steps below the tolerance add up there
         // until they exceed it, so no downstream cell keeps a value more than one step stale.
-        let mut sent = vec![0.0f32; cell_count];
+        let mut sent = value.clone();
         let mut budget = MAX_SWEEPS * cell_count as u64;
         let mut pending = cell_count;
         while pending > 0 {
@@ -625,7 +627,7 @@ mod tests {
             rank[i] = r;
         }
 
-        let active = transport.advect(update).unwrap();
+        let active = transport.advect(vec![0.0; n], update).unwrap();
         let mut plain = vec![0.0f32; n];
         for _ in 0..100_000 {
             let mut step = 0.0f32;

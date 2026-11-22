@@ -42,7 +42,7 @@ pub(super) fn temperatures(
     // Temperature is carried, not accumulated: each cell mixes the water or air flowing in
     // with the local value, whatever the divergence of the flow.
     let mixing = 1.0 / config.current_mixing_distance;
-    let water = current.advect(|i, inflow, incoming, _| {
+    let water = current.advect(vec![0.0; areas.len()], |i, inflow, incoming, _| {
         if !is_ocean[i] {
             return sea_level[i];
         }
@@ -53,7 +53,7 @@ pub(super) fn temperatures(
     // Share of marine air over each cell and the sea temperature it carries.
     let decay = 1.0 / config.rain_distance;
     let marine_air = |source: &dyn Fn(usize) -> f32| {
-        wind.advect(|i, inflow, incoming, _| {
+        wind.advect(vec![0.0; areas.len()], |i, inflow, incoming, _| {
             if is_ocean[i] {
                 source(i)
             } else {

@@ -32,6 +32,7 @@ pub(super) fn moisture(
     is_ocean: &[bool],
     wind: &[Vec3],
     transport: &Transport,
+    previous: Option<&[f32]>,
 ) -> Result<Moisture, WorldgenError> {
     let (low, high) = temperature
         .iter()
@@ -68,7 +69,9 @@ pub(super) fn moisture(
         })
         .collect();
     let exchange = config.evaporation_rate;
-    let humidity = transport.advect(|i, inflow, _, outflow| {
+    // The sweeps start from the previous humidity, if any: it is already close.
+    let guess = previous.map_or_else(|| vec![0.0; capacity.len()], <[f32]>::to_vec);
+    let humidity = transport.advect(guess, |i, inflow, _, outflow| {
         let kept = if is_ocean[i] {
             1.0
         } else {
