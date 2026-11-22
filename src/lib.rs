@@ -8,6 +8,7 @@ mod elevation;
 mod error;
 mod graph;
 mod hydrology;
+mod par;
 pub mod placement;
 mod quantile;
 mod sample;

@@ -9,7 +9,7 @@ use rand_pcg::Pcg64;
 
 use super::TectonicsConfig;
 use crate::sample::NoiseDomain;
-use crate::{CellId, WorldGraph, quantile, seed};
+use crate::{CellId, WorldGraph, par, quantile, seed};
 
 /// Lowest factor the warp noise may scale an edge cost by, so that it never vanishes.
 const MIN_WARP_FACTOR: f64 = 0.05;
@@ -24,11 +24,10 @@ pub(super) fn continentality(
         .set_octaves(config.continent_noise_octaves as usize)
         .set_frequency(f64::from(config.continent_noise_frequency));
     let domain = NoiseDomain::new(graph);
-    let values: Vec<f32> = graph
-        .cell_position()
-        .iter()
-        .map(|&p| domain.get(&noise, p, 1.0) as f32)
-        .collect();
+    let positions = graph.cell_position();
+    let values = par::map(positions.len(), |i| {
+        domain.get(&noise, positions[i], 1.0) as f32
+    });
     // At a fraction of 1 the quantile is the lowest value, which `> 0` would leave oceanic.
     let threshold = if config.continental_fraction >= 1.0 {
         values.iter().copied().fold(f32::INFINITY, f32::min) - 1.0

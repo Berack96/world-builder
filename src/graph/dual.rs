@@ -3,7 +3,7 @@
 
 use glam::DVec3;
 
-use crate::WorldgenError;
+use crate::{WorldgenError, par};
 
 /// Cells, polygons and edges of a spherical mesh.
 pub(super) struct Mesh {
@@ -93,13 +93,11 @@ pub(super) fn is_counterclockwise(a: DVec3, b: DVec3, c: DVec3) -> bool {
 
 /// Spherical circumcenter of each counterclockwise triangle.
 pub(super) fn circumcenters(points: &[DVec3], triangles: &[[u32; 3]]) -> Vec<DVec3> {
-    triangles
-        .iter()
-        .map(|&[a, b, c]| {
-            let (a, b, c) = (points[a as usize], points[b as usize], points[c as usize]);
-            (b - a).cross(c - a).normalize()
-        })
-        .collect()
+    par::map(triangles.len(), |t| {
+        let [a, b, c] = triangles[t];
+        let (a, b, c) = (points[a as usize], points[b as usize], points[c as usize]);
+        (b - a).cross(c - a).normalize()
+    })
 }
 
 /// Orthonormal basis of the plane tangent to the unit vector `n`, right-handed with `n`.
@@ -122,20 +120,19 @@ pub(super) fn polygons(
             polygons[vertex as usize].push(t as u32);
         }
     }
-    // Each angle computed once, not at every comparison.
-    let mut keyed = Vec::new();
-    for (point, polygon) in points.iter().zip(&mut polygons) {
-        let (tangent, bitangent) = tangent_frame(*point);
+    par::for_each_mut(&mut polygons, |i, polygon| {
+        let point = points[i];
+        let (tangent, bitangent) = tangent_frame(point);
         let angle = |t: u32| {
-            let v = centers[t as usize] - *point;
+            let v = centers[t as usize] - point;
             libm::atan2(v.dot(bitangent), v.dot(tangent))
         };
-        keyed.clear();
-        keyed.extend(polygon.iter().map(|&t| (angle(t), t)));
-        keyed.sort_unstable_by(|a: &(f64, u32), b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+        // Each angle computed once, not at every comparison.
+        let mut keyed: Vec<(f64, u32)> = polygon.iter().map(|&t| (angle(t), t)).collect();
+        keyed.sort_unstable_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
         polygon.clear();
         polygon.extend(keyed.iter().map(|&(_, t)| t));
-    }
+    });
     polygons
 }
 
@@ -143,9 +140,9 @@ pub(super) fn polygons(
 pub(super) fn relax(points: &mut [DVec3], triangles: &[[u32; 3]]) {
     let centers = circumcenters(points, triangles);
     let polygons = polygons(points, triangles, &centers);
-    for (point, polygon) in points.iter_mut().zip(&polygons) {
-        *point = area_and_centroid(*point, polygon, &centers).1;
-    }
+    par::for_each_mut(points, |i, point| {
+        *point = area_and_centroid(*point, &polygons[i], &centers).1;
+    });
 }
 
 /// Area and area-weighted centroid (projected on the sphere) of the polygon of `point`.
