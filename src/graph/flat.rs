@@ -399,11 +399,18 @@ pub(super) fn z_order(mut flat: Flat) -> Flat {
         v = (v | (v << 2)) & 0x3333_3333;
         (v | (v << 1)) & 0x5555_5555
     };
-    let mut order: Vec<u32> = (0..flat.points.len() as u32).collect();
-    order.sort_by_key(|&i| {
-        let q = (flat.points[i as usize] - min) / extent;
-        (spread(q.x) | (spread(q.y) << 1), i)
-    });
+    // Code and index packed in one unique key: an unstable sort gives the same order.
+    let mut keys: Vec<u64> = flat
+        .points
+        .iter()
+        .enumerate()
+        .map(|(i, &p)| {
+            let q = (p - min) / extent;
+            u64::from(spread(q.x) | (spread(q.y) << 1)) << 32 | i as u64
+        })
+        .collect();
+    keys.sort_unstable();
+    let order: Vec<u32> = keys.into_iter().map(|key| key as u32).collect();
     let mut new_index = vec![0u32; order.len()];
     for (new, &old) in order.iter().enumerate() {
         new_index[old as usize] = new as u32;

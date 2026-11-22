@@ -88,10 +88,15 @@ pub(super) fn z_order_permutation(points: &[DVec3]) -> Vec<u32> {
         v = (v | (v << 4)) & 0x030c_30c3;
         (v | (v << 2)) & 0x0924_9249
     };
-    let mut order: Vec<u32> = (0..points.len() as u32).collect();
-    order.sort_by_key(|&i| {
-        let p = points[i as usize];
-        (spread(p.x) | (spread(p.y) << 1) | (spread(p.z) << 2), i)
-    });
-    order
+    // Code and index packed in one unique key: an unstable sort gives the same order.
+    let mut keys: Vec<u64> = points
+        .iter()
+        .enumerate()
+        .map(|(i, p)| {
+            let code = spread(p.x) | (spread(p.y) << 1) | (spread(p.z) << 2);
+            u64::from(code) << 32 | i as u64
+        })
+        .collect();
+    keys.sort_unstable();
+    keys.into_iter().map(|key| key as u32).collect()
 }
