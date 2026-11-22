@@ -68,7 +68,7 @@ pub(super) fn moisture(
         })
         .collect();
     let exchange = config.evaporation_rate;
-    let humidity = transport.advect(graph, |i, inflow, _, outflow| {
+    let humidity = transport.advect(|i, inflow, _, outflow| {
         let kept = if is_ocean[i] {
             1.0
         } else {
