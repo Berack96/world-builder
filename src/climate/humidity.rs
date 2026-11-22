@@ -5,7 +5,7 @@
 use glam::Vec3;
 
 use super::{ClimateConfig, Transport};
-use crate::{CellId, WorldGraph, WorldgenError};
+use crate::{CellId, WorldGraph, WorldgenError, par};
 
 /// Gamma and floor of the moisture capacity curve over the normalized temperature, as in
 /// worldengine's precipitation.
@@ -52,23 +52,21 @@ pub(super) fn moisture(
         })
         .collect();
     let areas = graph.cell_area();
-    let rain: Vec<f32> = (0..capacity.len())
-        .map(|i| {
-            let mut rain = 1.0 / config.rain_distance;
-            if !is_ocean[i] {
-                // Finite volume gradient of the relief, from the shared sides.
-                let mut gradient = Vec3::ZERO;
-                for (edge, j) in graph.neighbors(CellId(i as u32)) {
-                    gradient += graph.edge_direction()[edge.id()]
-                        * (graph.edge_shared_length()[edge.id()]
-                            * 0.5
-                            * (land_height[j.0 as usize] - land_height[i]));
-                }
-                rain += config.rain_shadow_strength * wind[i].dot(gradient / areas[i]).max(0.0);
+    let rain = par::map(capacity.len(), |i| {
+        let mut rain = 1.0 / config.rain_distance;
+        if !is_ocean[i] {
+            // Finite volume gradient of the relief, from the shared sides.
+            let mut gradient = Vec3::ZERO;
+            for (edge, j) in graph.neighbors(CellId(i as u32)) {
+                gradient += graph.edge_direction()[edge.id()]
+                    * (graph.edge_shared_length()[edge.id()]
+                        * 0.5
+                        * (land_height[j.0 as usize] - land_height[i]));
             }
-            rain
-        })
-        .collect();
+            rain += config.rain_shadow_strength * wind[i].dot(gradient / areas[i]).max(0.0);
+        }
+        rain
+    });
     let exchange = config.evaporation_rate;
     // The sweeps start from the previous humidity, if any: it is already close.
     let guess = previous.map_or_else(|| vec![0.0; capacity.len()], <[f32]>::to_vec);

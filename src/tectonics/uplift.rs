@@ -6,7 +6,7 @@ use bergraph::graph_visit::MultiSourceDijkstra;
 
 use super::TectonicsConfig;
 use super::boundaries::Feature;
-use crate::{CellId, WorldGraph};
+use crate::{CellId, WorldGraph, par};
 
 fn gaussian(x: f64) -> f64 {
     libm::exp(-x * x)
@@ -61,27 +61,33 @@ pub(super) fn uplift(
         Feature::Ridge,
         Feature::Rift,
     ];
-    let mut strength = vec![0.0f32; n];
-    for feature in features {
-        let cells = &sources[feature as usize];
+    // Each feature on its own, summed in feature order.
+    let contributions = par::map(features.len(), |k| {
+        let cells = &sources[features[k] as usize];
         if cells.is_empty() {
-            continue;
+            return Vec::new();
         }
+        let mut strength = vec![0.0f32; n];
         for &(cell, s) in cells {
             strength[cell.0 as usize] = s;
         }
-        let (amplitude, shape, reach) = profile(feature, config);
-        let reached = MultiSourceDijkstra::new(reach)
+        let (amplitude, shape, reach) = profile(features[k], config);
+        MultiSourceDijkstra::new(reach)
             .visit(
                 &view,
                 cells.iter().map(|&(c, _)| VertexId::new(c.0 as usize)),
                 |e| f64::from(graph.edge_distance()[e.key.id()]),
             )
-            .expect("margin cells are cells of the graph");
-        for (vertex, at) in reached {
-            let s = f64::from(strength[at.source.id()]);
-            uplift[vertex.id()] += amplitude * s * shape(at.distance);
-        }
+            .expect("margin cells are cells of the graph")
+            .into_iter()
+            .map(|(vertex, at)| {
+                let s = f64::from(strength[at.source.id()]);
+                (vertex.id(), amplitude * s * shape(at.distance))
+            })
+            .collect()
+    });
+    for (i, u) in contributions.into_iter().flatten() {
+        uplift[i] += u;
     }
     let intensity = f64::from(config.uplift_intensity);
     uplift.iter().map(|&u| (u * intensity) as f32).collect()
