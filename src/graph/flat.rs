@@ -5,7 +5,7 @@ use glam::{DVec2, DVec3};
 use rand_core::{Rng, SeedableRng};
 use rand_pcg::Pcg64;
 
-use crate::WorldgenError;
+use crate::{WorldgenError, par};
 
 /// Cells, polygons and edges of a flat grid.
 pub(super) struct Flat {
@@ -177,12 +177,10 @@ pub(super) fn hex(
 
 /// One Lloyd iteration: each non-border point moved to the centroid of its polygon.
 pub(super) fn relaxed(flat: &Flat) -> Vec<DVec2> {
-    (0..flat.points.len())
-        .map(|i| match flat.boundary[i] {
-            true => flat.points[i],
-            false => wrap(area_and_centroid(flat, i).1, flat.period),
-        })
-        .collect()
+    par::map(flat.points.len(), |i| match flat.boundary[i] {
+        true => flat.points[i],
+        false => wrap(area_and_centroid(flat, i).1, flat.period),
+    })
 }
 
 /// Grid of `columns x rows` rectangles covering `[-a, a] x [-1, 1]`, 4-connected.
@@ -262,18 +260,15 @@ pub(super) fn dual(
     period: DVec2,
 ) -> Result<Flat, WorldgenError> {
     let local = |from: DVec2, to: DVec2| from + wrap(to - from, period);
-    let mut corners: Vec<DVec2> = triangles
-        .iter()
-        .map(|t| {
-            let a = points[t[0] as usize];
-            let b = local(a, points[t[1] as usize]) - a;
-            let c = local(a, points[t[2] as usize]) - a;
-            let (b2, c2) = (b.length_squared(), c.length_squared());
-            let center =
-                DVec2::new(c.y * b2 - b.y * c2, b.x * c2 - c.x * b2) / (2.0 * b.perp_dot(c));
-            wrap(a + center, period)
-        })
-        .collect();
+    let mut corners = par::map(triangles.len(), |t| {
+        let t = triangles[t];
+        let a = points[t[0] as usize];
+        let b = local(a, points[t[1] as usize]) - a;
+        let c = local(a, points[t[2] as usize]) - a;
+        let (b2, c2) = (b.length_squared(), c.length_squared());
+        let center = DVec2::new(c.y * b2 - b.y * c2, b.x * c2 - c.x * b2) / (2.0 * b.perp_dot(c));
+        wrap(a + center, period)
+    });
 
     let mut polygons = vec![Vec::with_capacity(6); points.len()];
     for (t, triangle) in triangles.iter().enumerate() {
@@ -341,20 +336,21 @@ pub(super) fn dual(
         }
     }
 
-    // Each angle computed once, not at every comparison.
-    let mut keyed = Vec::new();
+    par::for_each_mut(&mut polygons, |i, polygon| {
+        let p = points[i];
+        let angle = |c: u32| {
+            let d = wrap(corners[c as usize] - p, period);
+            libm::atan2(d.y, d.x)
+        };
+        // Each angle computed once, not at every comparison.
+        let mut keyed: Vec<(f64, u32)> = polygon.iter().map(|&c| (angle(c), c)).collect();
+        keyed.sort_unstable_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+        polygon.clear();
+        polygon.extend(keyed.iter().map(|&(_, c)| c));
+    });
     for (i, polygon) in polygons.iter_mut().enumerate() {
         let p = points[i];
         let offset = |c: u32| wrap(corners[c as usize] - p, period);
-        let angle = |c: u32| {
-            let d = offset(c);
-            libm::atan2(d.y, d.x)
-        };
-        keyed.clear();
-        keyed.extend(polygon.iter().map(|&c| (angle(c), c)));
-        keyed.sort_unstable_by(|a: &(f64, u32), b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
-        polygon.clear();
-        polygon.extend(keyed.iter().map(|&(_, c)| c));
         let [out, into] = border[i];
         if let Some(start) = polygon.iter().position(|&c| c == out) {
             // The fan of triangles runs from the leaving border edge to the entering one.
