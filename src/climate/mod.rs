@@ -547,7 +547,9 @@ fn upwind_order(graph: &WorldGraph, flux: &[f32]) -> Vec<usize> {
     let mut ready: Vec<usize> = (0..cell_count).filter(|&i| pending[i] == 0).collect();
     let mut done = vec![false; cell_count];
     let mut order = Vec::with_capacity(cell_count);
-    // Cells with some upstream neighbor done, by fewest upstream neighbors left, then by id.
+    // Cells with some upstream neighbor done, by fewest upstream neighbors left, then by id,
+    // packed in one key.
+    let key = |left: u32, j: usize| Reverse(u64::from(left) << 32 | j as u64);
     let mut frontier = BinaryHeap::new();
     let mut next = 0;
     loop {
@@ -564,12 +566,13 @@ fn upwind_order(graph: &WorldGraph, flux: &[f32]) -> Vec<usize> {
                     if pending[j] == 0 {
                         ready.push(j);
                     } else {
-                        frontier.push(Reverse((pending[j], j)));
+                        frontier.push(key(pending[j], j));
                     }
                 }
             }
         }
-        while let Some(Reverse((left, j))) = frontier.pop() {
+        while let Some(Reverse(packed)) = frontier.pop() {
+            let (left, j) = ((packed >> 32) as u32, packed as u32 as usize);
             if !done[j] && left == pending[j] {
                 ready.push(j);
                 break;
