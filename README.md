@@ -13,7 +13,7 @@ mise install      # install the pinned Rust toolchain
 mise run setup    # configure git (rules and hooks)
 mise run lint     # format and run clippy, with and without optional features
 mise run test     # run the tests, with and without optional features
-cargo run --example export_obj -- world.obj  # planet colored by elevation, as an OBJ to inspect
+cargo run --release --example debug_export -- --out debug  # one PNG per layer (add --obj elevation for a mesh)
 ```
 
 ## License
