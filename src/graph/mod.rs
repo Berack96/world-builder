@@ -445,8 +445,8 @@ impl WorldGraph {
             let n = polygon.len();
             let convex = (0..n).all(|k| {
                 let corner = |j: usize| centers[polygon[(k + j) % n] as usize];
-                dual::triangle_area(corner(0), corner(1), corner(2)) > 0.0
-                    && dual::triangle_area(p, corner(0), corner(1)) > 0.0
+                dual::is_counterclockwise(corner(0), corner(1), corner(2))
+                    && dual::is_counterclockwise(p, corner(0), corner(1))
             });
             if !convex {
                 return Err(WorldgenError::DegenerateMesh(

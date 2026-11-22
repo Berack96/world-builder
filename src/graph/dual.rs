@@ -80,6 +80,17 @@ pub(super) fn triangle_area(a: DVec3, b: DVec3, c: DVec3) -> f64 {
     2.0 * libm::atan2(det, 1.0 + a.dot(b) + b.dot(c) + c.dot(a))
 }
 
+/// Whether [`triangle_area`] is positive, read from the sign of the determinant: away from 0
+/// the angle has its sign, and close to it the angle itself decides, as it may round to 0.
+pub(super) fn is_counterclockwise(a: DVec3, b: DVec3, c: DVec3) -> bool {
+    let det = a.dot(b.cross(c));
+    if det.abs() > 1e-200 {
+        det > 0.0
+    } else {
+        triangle_area(a, b, c) > 0.0
+    }
+}
+
 /// Spherical circumcenter of each counterclockwise triangle.
 pub(super) fn circumcenters(points: &[DVec3], triangles: &[[u32; 3]]) -> Vec<DVec3> {
     triangles
