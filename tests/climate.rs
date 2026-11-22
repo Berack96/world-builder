@@ -133,8 +133,51 @@ fn temperature_follows_latitude_and_altitude() {
 }
 
 #[test]
+fn recycling_carries_rain_inland() {
+    let no_recycling = with(|c: &mut ClimateConfig| c.land_recycling = 0.0);
+    let (graph, elevation, dry) = world(7, &no_recycling);
+    let (_, _, wet) = world(7, &ClimateConfig::default());
+    let ocean = elevation.cell_is_ocean();
+    let coast: Vec<bool> = (0..ocean.len())
+        .map(|i| {
+            !ocean[i]
+                && graph
+                    .neighbors(CellId(i as u32))
+                    .any(|(_, j)| ocean[j.0 as usize])
+        })
+        .collect();
+    let gain = |inland: bool| {
+        let cells: Vec<usize> = (0..ocean.len())
+            .filter(|&i| !ocean[i] && coast[i] != inland)
+            .collect();
+        let sum = |c: &ClimateLayer| {
+            cells
+                .iter()
+                .map(|&i| c.cell_precipitation()[i])
+                .sum::<f32>()
+        };
+        sum(&wet) / sum(&dry)
+    };
+    assert!(gain(false) > 1.0);
+    assert!(gain(true) > gain(false));
+    let mean = |inland: bool| {
+        let cells: Vec<usize> = (0..ocean.len())
+            .filter(|&i| !ocean[i] && coast[i] != inland)
+            .collect();
+        cells
+            .iter()
+            .map(|&i| wet.cell_precipitation()[i])
+            .sum::<f32>()
+            / cells.len() as f32
+    };
+    assert!(mean(false) > mean(true));
+}
+
+#[test]
 fn ocean_evaporation_balances_precipitation() {
-    let (graph, elevation, climate) = world(7, &ClimateConfig::default());
+    // Without recycling all the rain comes from the ocean.
+    let no_recycling = with(|c: &mut ClimateConfig| c.land_recycling = 0.0);
+    let (graph, elevation, climate) = world(7, &no_recycling);
     let areas = graph.cell_area();
     let (mut rain, mut evaporation) = (0.0f64, 0.0f64);
     for (i, &area) in areas.iter().enumerate() {
@@ -151,7 +194,9 @@ fn ocean_evaporation_balances_precipitation() {
 
 #[test]
 fn coasts_are_wetter_and_lee_slopes_drier() {
-    let (graph, elevation, climate) = world(8, &ClimateConfig::default());
+    // Recycling narrows the gap between coast and interior on purpose.
+    let no_recycling = with(|c: &mut ClimateConfig| c.land_recycling = 0.0);
+    let (graph, elevation, climate) = world(8, &no_recycling);
     let ocean = elevation.cell_is_ocean();
     let height = |i: usize| elevation.cell_elevation()[i].max(0.0);
     let precipitation = climate.cell_precipitation();
@@ -234,6 +279,7 @@ fn invalid_config_is_rejected() {
         with(|c: &mut ClimateConfig| c.ocean_seasonal_damping = -0.1),
         with(|c: &mut ClimateConfig| c.thermal_wind_strength = f32::NAN),
         with(|c: &mut ClimateConfig| c.evaporation_rate = -1.0),
+        with(|c: &mut ClimateConfig| c.land_recycling = 1.0),
         with(|c: &mut ClimateConfig| c.rain_distance = 0.0),
         with(|c: &mut ClimateConfig| c.current_mixing_distance = f32::NAN),
     ] {

@@ -20,9 +20,10 @@ pub(super) struct Moisture {
 }
 
 /// Steady moisture cycle. Ocean cells exchange moisture with the air towards its capacity;
-/// over land the air only loses it, by rain over `rain_distance`, by orographic rain where the
-/// wind climbs and by condensation above capacity. Evaporation on land is the potential
-/// evaporation of open water there. `transport` carries the air along `wind`.
+/// over land the air loses it by rain over `rain_distance`, by orographic rain where the wind
+/// climbs and by condensation above capacity, and takes `land_recycling` of that rain back.
+/// Evaporation on land is the potential evaporation of open water there. `transport` carries
+/// the air along `wind`.
 pub(super) fn moisture(
     graph: &WorldGraph,
     config: &ClimateConfig,
@@ -68,7 +69,12 @@ pub(super) fn moisture(
         .collect();
     let exchange = config.evaporation_rate;
     let humidity = transport.advect(graph, |i, inflow, _, outflow| {
-        let sink = outflow + areas[i] * rain[i];
+        let kept = if is_ocean[i] {
+            1.0
+        } else {
+            1.0 - config.land_recycling
+        };
+        let sink = outflow + areas[i] * rain[i] * kept;
         let free = inflow / sink;
         if is_ocean[i] || free > capacity[i] {
             (inflow + areas[i] * exchange * capacity[i]) / (sink + areas[i] * exchange)
