@@ -333,6 +333,8 @@ pub(super) fn dual(
         }
     }
 
+    // Each angle computed once, not at every comparison.
+    let mut keyed = Vec::new();
     for (i, polygon) in polygons.iter_mut().enumerate() {
         let p = points[i];
         let offset = |c: u32| wrap(corners[c as usize] - p, period);
@@ -340,7 +342,11 @@ pub(super) fn dual(
             let d = offset(c);
             libm::atan2(d.y, d.x)
         };
-        polygon.sort_by(|&a, &b| angle(a).total_cmp(&angle(b)).then(a.cmp(&b)));
+        keyed.clear();
+        keyed.extend(polygon.iter().map(|&c| (angle(c), c)));
+        keyed.sort_unstable_by(|a: &(f64, u32), b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+        polygon.clear();
+        polygon.extend(keyed.iter().map(|&(_, c)| c));
         let [out, into] = border[i];
         if let Some(start) = polygon.iter().position(|&c| c == out) {
             // The fan of triangles runs from the leaving border edge to the entering one.

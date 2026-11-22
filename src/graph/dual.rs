@@ -103,13 +103,19 @@ pub(super) fn polygons(
             polygons[vertex as usize].push(t as u32);
         }
     }
+    // Each angle computed once, not at every comparison.
+    let mut keyed = Vec::new();
     for (point, polygon) in points.iter().zip(&mut polygons) {
         let (tangent, bitangent) = tangent_frame(*point);
         let angle = |t: u32| {
             let v = centers[t as usize] - *point;
             libm::atan2(v.dot(bitangent), v.dot(tangent))
         };
-        polygon.sort_by(|&a, &b| angle(a).total_cmp(&angle(b)).then(a.cmp(&b)));
+        keyed.clear();
+        keyed.extend(polygon.iter().map(|&t| (angle(t), t)));
+        keyed.sort_unstable_by(|a: &(f64, u32), b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+        polygon.clear();
+        polygon.extend(keyed.iter().map(|&(_, t)| t));
     }
     polygons
 }
