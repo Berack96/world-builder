@@ -24,6 +24,7 @@ pub(super) struct Moisture {
 /// climbs and by condensation above capacity, and takes `land_recycling` of that rain back.
 /// Evaporation on land is the potential evaporation of open water there. `transport` carries
 /// the air along `wind`.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn moisture(
     graph: &WorldGraph,
     config: &ClimateConfig,
