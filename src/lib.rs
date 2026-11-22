@@ -1,6 +1,7 @@
 //! Deterministic generation of planets and worlds on regular, jittered and Voronoi
 //! topologies, independent of any rendering or game engine.
 
+mod biome;
 mod climate;
 mod config;
 mod elevation;
@@ -13,6 +14,7 @@ mod sample;
 mod seed;
 mod tectonics;
 
+pub use biome::{Biome, BiomeConfig, BiomeLayer, Surface};
 pub use climate::{ClimateConfig, ClimateLayer};
 pub use config::WorldgenConfig;
 pub use elevation::{ElevationConfig, ElevationLayer};
