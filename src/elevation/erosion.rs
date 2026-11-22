@@ -258,7 +258,10 @@ fn receivers_first(
     }
     order.clear();
     stack.clear();
-    stack.extend((0..n as u32).filter(|&i| receiver[i as usize].0 == NONE));
+    // Roots without donors (the open sea) would only add idle cells to the order.
+    stack.extend((0..n as u32).filter(|&i| {
+        receiver[i as usize].0 == NONE && donors[i as usize] < donors[i as usize + 1]
+    }));
     while let Some(c) = stack.pop() {
         order.push(c);
         let c = c as usize;
