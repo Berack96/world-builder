@@ -77,13 +77,18 @@ pub(super) fn sphere(
         .map(|t| t.map(|v| order[v as usize]))
         .collect();
     let (points, mut triangles) = goldberg::z_order(points, triangles);
-    // In order of their first corner, for memory locality: each starts at its lowest one.
-    for t in &mut triangles {
+    sort_triangles(&mut triangles);
+    Ok((points, triangles))
+}
+
+/// Triangles in order of their corners, each starting at its lowest one: a canonical order,
+/// and one with memory locality on points in Z-order.
+fn sort_triangles(triangles: &mut [[u32; 3]]) {
+    for t in triangles.iter_mut() {
         let lowest = (0..3).min_by_key(|&k| t[k]).unwrap_or(0);
         t.rotate_left(lowest);
     }
     triangles.sort_unstable();
-    Ok((points, triangles))
 }
 
 /// No neighbor across a side.
@@ -262,11 +267,32 @@ pub(super) fn flat(
         });
     }
     let (mut points, boundary) = poisson(half, period, radius, seed);
-    for _ in 0..lloyd_iterations {
-        let triangles = flat_delaunay(&points, &boundary, half, period, 4.0 * radius)?;
-        points = flat::relax(&points, &boundary, &triangles, period);
+    // As on the sphere, flips repair the triangulation after each Lloyd step; the triangles
+    // are put in the same canonical order as a new triangulation.
+    let mut mesh: Option<Triangulation> = None;
+    for step in 0..=lloyd_iterations {
+        let offset =
+            |from: u32, to: u32| flat::wrap(points[to as usize] - points[from as usize], period);
+        let inside = |[a, b, c, d]: [u32; 4]| {
+            let (b, c, d) = (offset(a, b), offset(a, c), offset(a, d));
+            let lift = |p: DVec2| p.length_squared();
+            b.perp_dot(c) * lift(d) - b.perp_dot(d) * lift(c) + c.perp_dot(d) * lift(b) < 0.0
+        };
+        let ccw = |[a, b, c]: [u32; 3]| offset(a, b).perp_dot(offset(a, c)) > 0.0;
+        let repaired = mesh
+            .as_mut()
+            .is_some_and(|m| m.flip_to_delaunay(inside, ccw));
+        if !repaired {
+            let triangles = flat_delaunay(&points, &boundary, half, period, 4.0 * radius)?;
+            mesh = Some(Triangulation::new(triangles));
+        }
+        if step < lloyd_iterations {
+            let triangles = &mesh.as_ref().expect("built above").triangles;
+            points = flat::relax(&points, &boundary, triangles, period);
+        }
     }
-    let triangles = flat_delaunay(&points, &boundary, half, period, 4.0 * radius)?;
+    let mut triangles = mesh.expect("built above").triangles;
+    sort_triangles(&mut triangles);
     flat::dual(points, boundary, &triangles, period)
 }
 
