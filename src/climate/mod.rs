@@ -18,7 +18,7 @@ use rand_pcg::Pcg64;
 use serde::{Deserialize, Serialize};
 
 use crate::tectonics::MAX_PARAMETER;
-use crate::{CellId, EdgeId, ElevationLayer, HydrologyLayer, WorldGraph, WorldgenError, seed};
+use crate::{CellId, EdgeId, ElevationLayer, HydrologyLayer, WorldGraph, WorldgenError, par, seed};
 
 /// Bound of the updates of [`Transport::advect`], in total, as a multiple of the cell count.
 const MAX_SWEEPS: u64 = 2_000;
@@ -221,16 +221,17 @@ impl ClimateLayer {
         let prevailing = wind::winds(graph, config, &latitude, &land_height);
         let cell_wind = if config.thermal_wind_strength > 0.0 && range != 0.0 {
             let first_current = current::currents(graph, &latitude, &prevailing, is_ocean);
+            let (first_air, first_water) = par::join(
+                || Transport::new(graph, &prevailing),
+                || Transport::new(graph, &first_current),
+            );
             let (first, _) = temperature::temperatures(
                 graph,
                 config,
                 &sea_level,
                 &land_height,
                 is_ocean,
-                (
-                    &Transport::new(graph, &prevailing),
-                    &Transport::new(graph, &first_current),
-                ),
+                (&first_air, &first_water),
             )?;
             let anomaly: Vec<f32> = (0..first.len())
                 .map(|i| first[i] + config.elevation_lapse * land_height[i] - sea_level[i])
@@ -241,14 +242,17 @@ impl ClimateLayer {
         };
 
         let cell_current = current::currents(graph, &latitude, &cell_wind, is_ocean);
-        let air = Transport::new(graph, &cell_wind);
+        let (air, water) = par::join(
+            || Transport::new(graph, &cell_wind),
+            || Transport::new(graph, &cell_current),
+        );
         let (cell_temperature, marine) = temperature::temperatures(
             graph,
             config,
             &sea_level,
             &land_height,
             is_ocean,
-            (&air, &Transport::new(graph, &cell_current)),
+            (&air, &water),
         )?;
         let cell_seasonal_range = (0..latitude.len())
             .map(|i| {
