@@ -100,6 +100,17 @@ pub(super) fn circumcenters(points: &[DVec3], triangles: &[[u32; 3]]) -> Vec<DVe
     })
 }
 
+/// Key in `[-2, 2]` that orders directions `(x, y)` like `atan2(y, x)`, with the same cut at
+/// -pi, without trigonometry.
+pub(super) fn pseudo_angle(y: f64, x: f64) -> f64 {
+    let d = x / (x.abs() + y.abs());
+    if y.is_sign_negative() {
+        d - 1.0
+    } else {
+        1.0 - d
+    }
+}
+
 /// Orthonormal basis of the plane tangent to the unit vector `n`, right-handed with `n`.
 pub(super) fn tangent_frame(n: DVec3) -> (DVec3, DVec3) {
     let reference = if n.x.abs() > 0.9 { DVec3::Y } else { DVec3::X };
@@ -125,7 +136,7 @@ pub(super) fn polygons(
         let (tangent, bitangent) = tangent_frame(point);
         let angle = |t: u32| {
             let v = centers[t as usize] - point;
-            libm::atan2(v.dot(bitangent), v.dot(tangent))
+            pseudo_angle(v.dot(bitangent), v.dot(tangent))
         };
         // Each angle computed once, not at every comparison.
         let mut keyed: Vec<(f64, u32)> = polygon.iter().map(|&t| (angle(t), t)).collect();

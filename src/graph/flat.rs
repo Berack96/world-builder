@@ -5,6 +5,7 @@ use glam::{DVec2, DVec3};
 use rand_core::{Rng, SeedableRng};
 use rand_pcg::Pcg64;
 
+use super::dual;
 use crate::{WorldgenError, par};
 
 /// Cells, polygons and edges of a flat grid.
@@ -346,7 +347,7 @@ pub(super) fn dual(
         let p = points[i];
         let angle = |c: u32| {
             let d = wrap(corners[c as usize] - p, period);
-            libm::atan2(d.y, d.x)
+            dual::pseudo_angle(d.y, d.x)
         };
         // Each angle computed once, not at every comparison.
         let mut keyed: Vec<(f64, u32)> = polygon.iter().map(|&c| (angle(c), c)).collect();
