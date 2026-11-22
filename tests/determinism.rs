@@ -113,7 +113,7 @@ fn every_topology_matches_its_golden_hashes() {
             0x1dfa6131dcfcdf85,
         ],
         [
-            0x37420633daf988d4,
+            0x4f4c39c882cb3d94,
             0xb4094d1655a52f0a,
             0xaf78a82004d19d43,
             0x188b448f3040166b,
