@@ -20,18 +20,6 @@ pub(super) fn voronoi(points: Vec<DVec3>, triangles: &[[u32; 3]]) -> Result<Mesh
     let corners = circumcenters(&points, triangles);
     let polygons = polygons(&points, triangles, &corners);
 
-    // Triangle on the left of each half-edge, looked up by binary search.
-    let mut left: Vec<((u32, u32), u32)> = triangles
-        .iter()
-        .enumerate()
-        .flat_map(|(t, tri)| (0..3).map(move |k| ((tri[k], tri[(k + 1) % 3]), t as u32)))
-        .collect();
-    left.sort_unstable();
-    let left_of = |a: u32, b: u32| {
-        left.binary_search_by_key(&(a, b), |&(edge, _)| edge)
-            .map(|i| left[i].1)
-            .map_err(|_| WorldgenError::DegenerateMesh("an edge borders one triangle only"))
-    };
     // Delaunay: the far vertex of the opposite triangle lies outside the circumcircle of `t`.
     let delaunay = |t: u32, opposite: u32, a: u32, b: u32| {
         let far = triangles[opposite as usize]
@@ -42,15 +30,35 @@ pub(super) fn voronoi(points: Vec<DVec3>, triangles: &[[u32; 3]]) -> Result<Mesh
         center.dot(points[far as usize]) <= center.dot(points[a as usize]) + 1e-12
     };
 
-    let mut edges = Vec::with_capacity(left.len() / 2);
-    for &((a, b), t) in left.iter().filter(|((a, b), _)| a < b) {
-        let opposite = left_of(b, a)?;
-        if !(delaunay(t, opposite, a, b) && delaunay(opposite, t, b, a)) {
-            return Err(WorldgenError::DegenerateMesh(
-                "the triangulation is not Delaunay",
-            ));
+    // The half-edges of each point come from the triangles around it: `a -> b` is on the left
+    // of the triangle where `b` follows `a`, and `b -> a` of the one where `b` precedes it.
+    let mut edges = Vec::with_capacity(3 * triangles.len() / 2);
+    let mut out: Vec<(u32, u32)> = Vec::new();
+    for (a, fan) in polygons.iter().enumerate() {
+        let a = a as u32;
+        let around = |t: u32, step: usize| {
+            let triangle = triangles[t as usize];
+            let k = triangle.iter().position(|&v| v == a).unwrap_or(0);
+            triangle[(k + step) % 3]
+        };
+        out.clear();
+        out.extend(
+            fan.iter()
+                .map(|&t| (around(t, 1), t))
+                .filter(|&(b, _)| a < b),
+        );
+        out.sort_unstable();
+        for &(b, t) in &out {
+            let opposite = fan.iter().copied().find(|&o| around(o, 2) == b).ok_or(
+                WorldgenError::DegenerateMesh("an edge borders one triangle only"),
+            )?;
+            if !(delaunay(t, opposite, a, b) && delaunay(opposite, t, b, a)) {
+                return Err(WorldgenError::DegenerateMesh(
+                    "the triangulation is not Delaunay",
+                ));
+            }
+            edges.push([a, b, t, opposite]);
         }
-        edges.push([a, b, t, opposite]);
     }
     Ok(Mesh {
         points,
