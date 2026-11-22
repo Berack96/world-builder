@@ -275,19 +275,6 @@ pub(super) fn dual(
         })
         .collect();
 
-    // Triangle on the left of each half-edge, looked up by binary search.
-    let mut left: Vec<((u32, u32), u32)> = triangles
-        .iter()
-        .enumerate()
-        .flat_map(|(t, tri)| (0..3).map(move |k| ((tri[k], tri[(k + 1) % 3]), t as u32)))
-        .collect();
-    left.sort_unstable();
-    let left_of = |a: u32, b: u32| {
-        left.binary_search_by_key(&(a, b), |&(edge, _)| edge)
-            .ok()
-            .map(|i| left[i].1)
-    };
-
     let mut polygons = vec![Vec::with_capacity(6); points.len()];
     for (t, triangle) in triangles.iter().enumerate() {
         for &vertex in triangle {
@@ -296,40 +283,61 @@ pub(super) fn dual(
     }
     // Midpoints of the border edges leaving and entering each border point.
     let mut border = vec![[u32::MAX; 2]; points.len()];
-    let mut edges = Vec::with_capacity(left.len() / 2 + 1);
-    for &((a, b), t) in &left {
-        let (pa, center) = (points[a as usize], corners[t as usize]);
-        if let Some(opposite) = left_of(b, a) {
-            if a < b {
-                // Delaunay: the far vertex of the opposite triangle lies outside the circumcircle.
-                let far = triangles[opposite as usize]
-                    .into_iter()
-                    .find(|&v| v != a && v != b)
-                    .ok_or(WorldgenError::DegenerateMesh("a triangle repeats a vertex"))?;
-                let radius = wrap(pa - center, period).length_squared();
-                if wrap(points[far as usize] - center, period).length_squared()
-                    < radius * (1.0 - 1e-12)
-                {
+    let mut edges = Vec::with_capacity(3 * triangles.len() / 2 + 1);
+    // The half-edges of each point come from the triangles around it, before any midpoint
+    // joins its polygon: `a -> b` is on the left of the triangle where `b` follows `a`, and
+    // `b -> a` of the one where `b` precedes it.
+    let (mut fan, mut out) = (Vec::new(), Vec::new());
+    for a in 0..points.len() as u32 {
+        fan.clear();
+        fan.extend(
+            polygons[a as usize]
+                .iter()
+                .take_while(|&&t| (t as usize) < triangles.len()),
+        );
+        let around = |t: u32, step: usize| {
+            let triangle = triangles[t as usize];
+            let k = triangle.iter().position(|&v| v == a).unwrap_or(0);
+            triangle[(k + step) % 3]
+        };
+        out.clear();
+        out.extend(fan.iter().map(|&t| (around(t, 1), t)));
+        out.sort_unstable();
+        for &(b, t) in &out {
+            let (pa, center) = (points[a as usize], corners[t as usize]);
+            if let Some(opposite) = fan.iter().copied().find(|&o| around(o, 2) == b) {
+                if a < b {
+                    // Delaunay: the far vertex of the opposite triangle lies outside the
+                    // circumcircle.
+                    let far = triangles[opposite as usize]
+                        .into_iter()
+                        .find(|&v| v != a && v != b)
+                        .ok_or(WorldgenError::DegenerateMesh("a triangle repeats a vertex"))?;
+                    let radius = wrap(pa - center, period).length_squared();
+                    if wrap(points[far as usize] - center, period).length_squared()
+                        < radius * (1.0 - 1e-12)
+                    {
+                        return Err(WorldgenError::DegenerateMesh(
+                            "the triangulation is not Delaunay",
+                        ));
+                    }
+                    edges.push([a, b, t, opposite]);
+                }
+            } else {
+                let pb = local(pa, points[b as usize]);
+                if (pb - pa).perp_dot(local(pa, center) - pa) <= 0.0 {
                     return Err(WorldgenError::DegenerateMesh(
-                        "the triangulation is not Delaunay",
+                        "a border triangle has its circumcenter outside the grid",
                     ));
                 }
-                edges.push([a, b, t, opposite]);
+                let midpoint = corners.len() as u32;
+                corners.push(wrap((pa + pb) * 0.5, period));
+                edges.push([a, b, t, midpoint]);
+                border[a as usize][0] = midpoint;
+                border[b as usize][1] = midpoint;
+                polygons[a as usize].push(midpoint);
+                polygons[b as usize].push(midpoint);
             }
-        } else {
-            let pb = local(pa, points[b as usize]);
-            if (pb - pa).perp_dot(local(pa, center) - pa) <= 0.0 {
-                return Err(WorldgenError::DegenerateMesh(
-                    "a border triangle has its circumcenter outside the grid",
-                ));
-            }
-            let midpoint = corners.len() as u32;
-            corners.push(wrap((pa + pb) * 0.5, period));
-            edges.push([a, b, t, midpoint]);
-            border[a as usize][0] = midpoint;
-            border[b as usize][1] = midpoint;
-            polygons[a as usize].push(midpoint);
-            polygons[b as usize].push(midpoint);
         }
     }
 
