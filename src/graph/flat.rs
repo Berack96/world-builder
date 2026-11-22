@@ -78,7 +78,13 @@ impl Surface {
 pub(super) fn wrap(d: DVec2, period: DVec2) -> DVec2 {
     let axis = |d: f64, period: f64| {
         if period > 0.0 {
-            d - period * (d / period).round()
+            let periods = d / period;
+            // Same as rounding to 0 below half a period (`+ 0.0` turns -0.0 into 0.0 as well).
+            if periods.abs() < 0.5 {
+                d + 0.0
+            } else {
+                d - period * periods.round()
+            }
         } else {
             d
         }

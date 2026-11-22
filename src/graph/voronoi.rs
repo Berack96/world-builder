@@ -157,10 +157,8 @@ fn poisson(half: DVec2, period: DVec2, radius: f64, seed: u64) -> (Vec<DVec2>, V
     let reach = (radius / size).ceil().as_ivec2();
     let cells = cells.as_ivec2();
     let cell_of = |p: DVec2| {
-        ((p + half) / size)
-            .floor()
-            .as_ivec2()
-            .clamp(IVec2::ZERO, cells - 1)
+        // Truncating instead of flooring only changes negative values, which clamp to 0 anyway.
+        ((p + half) / size).as_ivec2().clamp(IVec2::ZERO, cells - 1)
     };
     // The point in each cell, infinitely far when there is none.
     let mut grid = vec![DVec2::INFINITY; (cells.x * cells.y) as usize];
@@ -172,8 +170,17 @@ fn poisson(half: DVec2, period: DVec2, radius: f64, seed: u64) -> (Vec<DVec2>, V
         .filter(|o| ((o.abs() - 1).max(IVec2::ZERO).as_dvec2() * size).length() < radius)
         .collect();
     offsets.sort_by_key(|o| (o.length_squared(), o.y, o.x));
+    let steps: Vec<i32> = offsets.iter().map(|o| o.y * cells.x + o.x).collect();
     let far_enough = |grid: &[DVec2], p: DVec2| {
         let c = cell_of(p);
+        // Away from the grid edges no offset wraps and every point in reach is its own nearest
+        // image, so a flat index step is enough.
+        if c.cmpge(reach).all() && (c + reach).cmplt(cells).all() {
+            let base = c.y * cells.x + c.x;
+            return steps
+                .iter()
+                .all(|&k| (grid[(base + k) as usize] - p).length_squared() >= radius * radius);
+        }
         offsets.iter().all(|&o| {
             let mut n = c + o;
             for (n, cells, open) in [(&mut n.x, cells.x, open.x), (&mut n.y, cells.y, open.y)] {
