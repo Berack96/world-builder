@@ -68,8 +68,28 @@ pub(super) fn moisture(
         rain
     });
     let exchange = config.evaporation_rate;
-    // The sweeps start from the previous humidity, if any: it is already close.
-    let guess = previous.map_or_else(|| vec![0.0; capacity.len()], <[f32]>::to_vec);
+    // The sweeps start from the previous humidity, if any: it is already close. Otherwise
+    // the ocean starts at the balance it would reach with the same humidity flowing in.
+    let guess = previous.map_or_else(
+        || {
+            (0..capacity.len())
+                .map(|i| {
+                    if !is_ocean[i] {
+                        return 0.0;
+                    }
+                    let (incoming, outflow) = transport.fluxes(i);
+                    let sink = outflow - incoming + areas[i] * (rain[i] + exchange);
+                    let ceiling = 3.0 * capacity[i];
+                    if sink > 0.0 {
+                        (areas[i] * exchange * capacity[i] / sink).min(ceiling)
+                    } else {
+                        ceiling
+                    }
+                })
+                .collect()
+        },
+        <[f32]>::to_vec,
+    );
     let humidity = transport.advect(guess, |i, inflow, _, outflow| {
         let kept = if is_ocean[i] {
             1.0

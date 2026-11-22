@@ -403,6 +403,11 @@ pub(super) struct Transport {
 }
 
 impl Transport {
+    /// Total fluxes into and out of cell `i`.
+    pub(super) fn fluxes(&self, i: usize) -> (f32, f32) {
+        (self.incoming[i], self.outflow[i])
+    }
+
     pub(super) fn new(graph: &WorldGraph, velocity: &[Vec3]) -> Self {
         let edges = graph.topology().edges();
         let cell_count = graph.cell_count() as usize;
