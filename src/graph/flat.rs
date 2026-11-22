@@ -175,19 +175,74 @@ pub(super) fn hex(
     if jitter > 0.0 {
         jitter_points(&mut points, &boundary, &triangles, period, jitter, seed);
     }
-    let mut flat = dual(points, boundary, &triangles, period)?;
     for _ in 0..lloyd_iterations {
-        flat = dual(relaxed(&flat), flat.boundary, &triangles, period)?;
+        points = relax(&points, &boundary, &triangles, period);
     }
-    Ok(flat)
+    dual(points, boundary, &triangles, period)
 }
 
-/// One Lloyd iteration: each non-border point moved to the centroid of its polygon.
-pub(super) fn relaxed(flat: &Flat) -> Vec<DVec2> {
-    par::map(flat.points.len(), |i| match flat.boundary[i] {
-        true => flat.points[i],
-        false => wrap(area_and_centroid(flat, i).1, flat.period),
+/// One Lloyd iteration: each non-border point moved to the centroid of its polygon. Only
+/// border points have border corners in [`dual`], so the others need just their triangles.
+pub(super) fn relax(
+    points: &[DVec2],
+    boundary: &[bool],
+    triangles: &[[u32; 3]],
+    period: DVec2,
+) -> Vec<DVec2> {
+    let corners = circumcenters(points, triangles, period);
+    // Triangles around each point, gathered by counting sort.
+    let mut offsets = vec![0u32; points.len() + 1];
+    for triangle in triangles {
+        for &v in triangle {
+            offsets[v as usize + 1] += 1;
+        }
+    }
+    for k in 0..points.len() {
+        offsets[k + 1] += offsets[k];
+    }
+    let mut fans = vec![0u32; offsets[points.len()] as usize];
+    let mut next = offsets.clone();
+    for (t, triangle) in triangles.iter().enumerate() {
+        for &v in triangle {
+            fans[next[v as usize] as usize] = t as u32;
+            next[v as usize] += 1;
+        }
+    }
+    par::map(points.len(), |i| {
+        if boundary[i] {
+            return points[i];
+        }
+        let mut polygon = fans[offsets[i] as usize..offsets[i + 1] as usize].to_vec();
+        sort_around(points[i], &mut polygon, &corners, period);
+        wrap(centroid(points[i], &polygon, &corners, period).1, period)
     })
+}
+
+/// Circumcenter of each counterclockwise triangle.
+fn circumcenters(points: &[DVec2], triangles: &[[u32; 3]], period: DVec2) -> Vec<DVec2> {
+    let local = |from: DVec2, to: DVec2| from + wrap(to - from, period);
+    par::map(triangles.len(), |t| {
+        let t = triangles[t];
+        let a = points[t[0] as usize];
+        let b = local(a, points[t[1] as usize]) - a;
+        let c = local(a, points[t[2] as usize]) - a;
+        let (b2, c2) = (b.length_squared(), c.length_squared());
+        let center = DVec2::new(c.y * b2 - b.y * c2, b.x * c2 - c.x * b2) / (2.0 * b.perp_dot(c));
+        wrap(a + center, period)
+    })
+}
+
+/// Sorts the corners of the polygon of point `p` counterclockwise, by angle and then by id.
+fn sort_around(p: DVec2, polygon: &mut Vec<u32>, corners: &[DVec2], period: DVec2) {
+    let angle = |c: u32| {
+        let d = wrap(corners[c as usize] - p, period);
+        dual::pseudo_angle(d.y, d.x)
+    };
+    // Each angle computed once, not at every comparison.
+    let mut keyed: Vec<(f64, u32)> = polygon.iter().map(|&c| (angle(c), c)).collect();
+    keyed.sort_unstable_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+    polygon.clear();
+    polygon.extend(keyed.iter().map(|&(_, c)| c));
 }
 
 /// Grid of `columns x rows` rectangles covering `[-a, a] x [-1, 1]`, 4-connected.
@@ -267,15 +322,7 @@ pub(super) fn dual(
     period: DVec2,
 ) -> Result<Flat, WorldgenError> {
     let local = |from: DVec2, to: DVec2| from + wrap(to - from, period);
-    let mut corners = par::map(triangles.len(), |t| {
-        let t = triangles[t];
-        let a = points[t[0] as usize];
-        let b = local(a, points[t[1] as usize]) - a;
-        let c = local(a, points[t[2] as usize]) - a;
-        let (b2, c2) = (b.length_squared(), c.length_squared());
-        let center = DVec2::new(c.y * b2 - b.y * c2, b.x * c2 - c.x * b2) / (2.0 * b.perp_dot(c));
-        wrap(a + center, period)
-    });
+    let mut corners = circumcenters(&points, triangles, period);
 
     let mut polygons = vec![Vec::with_capacity(6); points.len()];
     for (t, triangle) in triangles.iter().enumerate() {
@@ -344,16 +391,7 @@ pub(super) fn dual(
     }
 
     par::for_each_mut(&mut polygons, |i, polygon| {
-        let p = points[i];
-        let angle = |c: u32| {
-            let d = wrap(corners[c as usize] - p, period);
-            dual::pseudo_angle(d.y, d.x)
-        };
-        // Each angle computed once, not at every comparison.
-        let mut keyed: Vec<(f64, u32)> = polygon.iter().map(|&c| (angle(c), c)).collect();
-        keyed.sort_unstable_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
-        polygon.clear();
-        polygon.extend(keyed.iter().map(|&(_, c)| c));
+        sort_around(points[i], polygon, &corners, period);
     });
     for (i, polygon) in polygons.iter_mut().enumerate() {
         let p = points[i];
@@ -381,14 +419,17 @@ pub(super) fn dual(
 
 /// Area and area-weighted centroid of the polygon of `cell`, near its point.
 pub(super) fn area_and_centroid(flat: &Flat, cell: usize) -> (f64, DVec2) {
-    let p = flat.points[cell];
-    let polygon = &flat.polygons[cell];
-    let corner = |k: usize| {
-        wrap(
-            flat.corners[polygon[k % polygon.len()] as usize] - p,
-            flat.period,
-        )
-    };
+    centroid(
+        flat.points[cell],
+        &flat.polygons[cell],
+        &flat.corners,
+        flat.period,
+    )
+}
+
+/// Area and area-weighted centroid of `polygon` around point `p`, near `p`.
+fn centroid(p: DVec2, polygon: &[u32], corners: &[DVec2], period: DVec2) -> (f64, DVec2) {
+    let corner = |k: usize| wrap(corners[polygon[k % polygon.len()] as usize] - p, period);
     let mut area = 0.0;
     let mut weighted = DVec2::ZERO;
     for k in 0..polygon.len() {

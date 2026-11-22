@@ -112,12 +112,10 @@ pub(super) fn flat(
             reason: "too few cells for the domain and its ratio",
         });
     }
-    let (mut points, mut boundary) = poisson(half, period, radius, seed);
+    let (mut points, boundary) = poisson(half, period, radius, seed);
     for _ in 0..lloyd_iterations {
         let triangles = flat_delaunay(&points, &boundary, half, period, 4.0 * radius)?;
-        let mesh = flat::dual(points, boundary, &triangles, period)?;
-        points = flat::relaxed(&mesh);
-        boundary = mesh.boundary;
+        points = flat::relax(&points, &boundary, &triangles, period);
     }
     let triangles = flat_delaunay(&points, &boundary, half, period, 4.0 * radius)?;
     flat::dual(points, boundary, &triangles, period)
