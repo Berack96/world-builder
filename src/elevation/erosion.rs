@@ -60,6 +60,11 @@ pub(super) fn erode(
     let mut order: Vec<u32> = Vec::with_capacity(n);
     let mut donors = vec![0u32; n + 1];
     let mut stack = Vec::new();
+    // Area of each cell in mean cell areas: what it drains on its own.
+    let cell_units: Vec<f32> = areas
+        .iter()
+        .map(|&a| (f64::from(a) / mean_area) as f32)
+        .collect();
     let mut drained = Vec::new();
     for iteration in 0..config.erosion_iterations {
         if iteration == 0 {
@@ -110,10 +115,7 @@ pub(super) fn erode(
             });
             receivers_first(&receiver, &mut donors, &mut stack, &mut order);
         }
-        drained = areas
-            .iter()
-            .map(|&a| (f64::from(a) / mean_area) as f32)
-            .collect();
+        drained.clone_from(&cell_units);
         for &i in order.iter().rev() {
             let (j, _) = receiver[i as usize];
             if j != NONE && elevation[i as usize] > 0.0 {
@@ -160,8 +162,7 @@ pub(super) fn erode(
             &order,
             &receiver,
             &drained,
-            areas,
-            mean_area,
+            &cell_units,
             mean_edge,
             config,
         );
@@ -179,8 +180,7 @@ fn transport(
     order: &[u32],
     receiver: &[(u32, f32)],
     drained: &[f32],
-    areas: &[f32],
-    mean_area: f64,
+    cell_units: &[f32],
     mean_edge: f64,
     config: &ElevationConfig,
 ) {
@@ -195,7 +195,7 @@ fn transport(
         }
         let j = j as usize;
         let below = elevation[j].max(0.0);
-        let cells = (f64::from(areas[i]) / mean_area) as f32;
+        let cells = cell_units[i];
         let mut q = load[i];
         if elevation[i] <= below {
             q = 0.0;
