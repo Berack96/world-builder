@@ -539,13 +539,19 @@ fn upwind_order(graph: &WorldGraph, flux: &[f32]) -> Vec<usize> {
         let twin = edges.twin(edge).expect("the graph is undirected");
         flux[edge.id()] > flux[twin.id()]
     };
+    // Downwind neighbors of each cell, in neighbor order.
+    let mut down = Vec::with_capacity(flux.len() / 2);
+    let mut down_offsets = Vec::with_capacity(cell_count + 1);
+    down_offsets.push(0);
     let mut pending = vec![0u32; cell_count];
     for i in 0..cell_count {
         for (edge, j) in graph.neighbors(CellId(i as u32)) {
             if downwind(edge) {
                 pending[j.0 as usize] += 1;
+                down.push(j.0);
             }
         }
+        down_offsets.push(down.len() as u32);
     }
     let mut ready: Vec<usize> = (0..cell_count).filter(|&i| pending[i] == 0).collect();
     let mut done = vec![false; cell_count];
@@ -554,6 +560,8 @@ fn upwind_order(graph: &WorldGraph, flux: &[f32]) -> Vec<usize> {
     // packed in one key.
     let key = |left: u32, j: usize| Reverse(u64::from(left) << 32 | j as u64);
     let mut frontier = BinaryHeap::new();
+    let mut reached = Vec::new();
+    let mut touched = vec![false; cell_count];
     let mut next = 0;
     loop {
         while let Some(i) = ready.pop() {
@@ -562,16 +570,25 @@ fn upwind_order(graph: &WorldGraph, flux: &[f32]) -> Vec<usize> {
             }
             done[i] = true;
             order.push(i);
-            for (edge, j) in graph.neighbors(CellId(i as u32)) {
-                let j = j.0 as usize;
-                if downwind(edge) && !done[j] {
+            for &j in &down[down_offsets[i] as usize..down_offsets[i + 1] as usize] {
+                let j = j as usize;
+                if !done[j] {
                     pending[j] -= 1;
                     if pending[j] == 0 {
                         ready.push(j);
-                    } else {
-                        frontier.push(key(pending[j], j));
+                    } else if !touched[j] {
+                        touched[j] = true;
+                        reached.push(j);
                     }
                 }
+            }
+        }
+        // Cells reached since the last break enter the frontier only now: most of them have
+        // become ready in the meantime.
+        for j in reached.drain(..) {
+            touched[j] = false;
+            if !done[j] {
+                frontier.push(key(pending[j], j));
             }
         }
         while let Some(Reverse(packed)) = frontier.pop() {
