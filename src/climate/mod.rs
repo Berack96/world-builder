@@ -455,9 +455,10 @@ impl Transport {
         }
     }
 
-    /// Steady state of a carried field. `update(i, inflow, incoming, outgoing)` returns the value
-    /// of cell `i` from the carried inflow `sum_j q_j F_ji` and the total fluxes in and out of it;
-    /// it must include a positive sink for the sweeps to converge.
+    /// Steady state of a carried field, sweeping from the guess `value`. `update(i, inflow,
+    /// incoming, outgoing)` returns the value of cell `i` from the carried inflow `sum_j q_j F_ji`
+    /// and the total fluxes in and out of it; it must include a positive sink for the sweeps to
+    /// converge.
     ///
     /// # Errors
     ///
