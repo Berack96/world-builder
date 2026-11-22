@@ -59,11 +59,22 @@ pub(super) fn drain(graph: &WorldGraph, elevation: &[f32], water: &Water) -> Dra
                 lake_level[lake[i] as usize]
             }
         };
-        let seeds = (0..n)
-            .filter(|&i| water.is_ocean[i] || lake[i] != NONE)
-            .map(VertexId::new);
+        // Ocean cells surrounded by seeds flood nothing, so the flood leaves them out.
+        let is_seed = |i: usize| water.is_ocean[i] || lake[i] != NONE;
+        let keep: Vec<bool> = (0..n)
+            .map(|i| {
+                !water.is_ocean[i]
+                    || graph
+                        .neighbors(CellId(i as u32))
+                        .any(|(_, j)| !is_seed(j.0 as usize))
+            })
+            .collect();
+        let view = graph
+            .topology()
+            .filtered_view(|v, _| keep[v.id()], |_| true);
+        let seeds = (0..n).filter(|&i| keep[i] && is_seed(i)).map(VertexId::new);
         let flooding = PriorityFlood
-            .visit(graph.topology(), seeds, |v| f64::from(surface(v.id())))
+            .visit(&view, seeds, |v| f64::from(surface(v.id())))
             .expect("seeds are cells of the graph");
         let mut order = Vec::with_capacity(n);
         let mut down = vec![NONE; n];
