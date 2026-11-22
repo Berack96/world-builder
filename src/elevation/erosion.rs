@@ -63,11 +63,25 @@ pub(super) fn erode(
     let mut drained = Vec::new();
     for iteration in 0..config.erosion_iterations {
         if iteration == 0 {
-            // A Priority-Flood drains the original depressions through their spill points.
-            let seeds = (0..n).filter(|&i| elevation[i] <= 0.0).map(VertexId::new);
+            // A Priority-Flood drains the original depressions through their spill points,
+            // over the land and the sea cells on the coast: the others flood nothing.
+            let keep: Vec<bool> = (0..n)
+                .map(|i| {
+                    elevation[i] > 0.0
+                        || graph
+                            .neighbors(CellId(i as u32))
+                            .any(|(_, j)| elevation[j.0 as usize] > 0.0)
+                })
+                .collect();
+            let view = graph
+                .topology()
+                .filtered_view(|v, _| keep[v.id()], |_| true);
+            let seeds = (0..n)
+                .filter(|&i| keep[i] && elevation[i] <= 0.0)
+                .map(VertexId::new);
             order.clear();
             for (v, flooded) in PriorityFlood
-                .visit(graph.topology(), seeds, |v| f64::from(elevation[v.id()]))
+                .visit(&view, seeds, |v| f64::from(elevation[v.id()]))
                 .expect("seeds are cells of the graph")
             {
                 let i = v.id();
