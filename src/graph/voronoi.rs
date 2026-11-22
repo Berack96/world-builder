@@ -38,9 +38,18 @@ pub(super) fn sphere(
             (p + radius * (dx * tangent + dy * bitangent)).normalize()
         })
         .collect();
+    // Lloyd steps on the points in Z-order for memory locality, point 0 kept first as the
+    // projection pole; the centroids do not depend on the numbering.
+    let mut order = goldberg::z_order_permutation(&points);
+    let first = order.iter().position(|&i| i == 0).unwrap_or(0);
+    order[..=first].rotate_right(1);
+    let mut sorted: Vec<DVec3> = order.iter().map(|&i| points[i as usize]).collect();
     for _ in 0..lloyd_iterations {
-        let triangles = sphere_delaunay(&points)?;
-        dual::relax(&mut points, &triangles);
+        let triangles = sphere_delaunay(&sorted)?;
+        dual::relax(&mut sorted, &triangles);
+    }
+    for (k, &i) in order.iter().enumerate() {
+        points[i as usize] = sorted[k];
     }
     let triangles = sphere_delaunay(&points)?;
     Ok(goldberg::z_order(points, triangles))
