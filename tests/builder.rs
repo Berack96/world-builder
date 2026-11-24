@@ -2,7 +2,8 @@
 
 use world_builder::{
     BiomeLayer, ClimateLayer, DEFAULT_JITTER, ElevationLayer, GeneratedWorld, HydrologyLayer,
-    PlanetBuilder, TectonicsLayer, Tessellation, WorldGraph, WorldgenConfig, WorldgenError,
+    PlanetBuilder, RegionLayer, TectonicsLayer, Tessellation, WorldGraph, WorldgenConfig,
+    WorldgenError,
 };
 
 const TESSELLATION: Tessellation = Tessellation::GoldbergSphere {
@@ -31,6 +32,8 @@ fn builder_matches_the_stages_one_by_one() {
         .unwrap();
     let biomes =
         BiomeLayer::generate(&graph, &elevation, &climate, &hydrology, &config.biomes).unwrap();
+    let regions =
+        RegionLayer::generate(&graph, &elevation, &hydrology, &biomes, &config.regions).unwrap();
     let expected = GeneratedWorld {
         seed,
         graph,
@@ -39,6 +42,7 @@ fn builder_matches_the_stages_one_by_one() {
         climate,
         hydrology,
         biomes,
+        regions,
     };
     assert_eq!(
         serde_json::to_string(&world).unwrap(),
