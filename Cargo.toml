@@ -30,3 +30,7 @@ serde_json = "1"
 
 [lints.rust]
 missing_docs = "warn"
+
+[[bench]]
+name = "stages"
+harness = false
