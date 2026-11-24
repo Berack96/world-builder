@@ -60,7 +60,7 @@ pub(super) fn sphere(
             .as_mut()
             .is_some_and(|m| m.flip_to_delaunay(inside, ccw));
         if !repaired {
-            mesh = Some(Triangulation::new(sphere_delaunay(&sorted)?));
+            mesh = Some(sphere_delaunay(&sorted)?);
         }
         if step < lloyd_iterations {
             let triangles = &mesh.as_ref().expect("built above").triangles;
@@ -209,9 +209,10 @@ fn after(h: u32) -> u32 {
     h - h % 3 + (h + 1) % 3
 }
 
-/// Counterclockwise Delaunay triangles of points on the unit sphere: the planar triangulation
-/// of their stereographic projection from point 0, closed by a fan from point 0 to its hull.
-fn sphere_delaunay(points: &[DVec3]) -> Result<Vec<[u32; 3]>, WorldgenError> {
+/// Counterclockwise Delaunay triangulation of points on the unit sphere: the planar
+/// triangulation of their stereographic projection from point 0, closed by a fan from point 0
+/// to its hull, with the twins of delaunator's half-edges.
+fn sphere_delaunay(points: &[DVec3]) -> Result<Triangulation, WorldgenError> {
     let pole = points[0];
     // Seen from outside, the frame of the antipode keeps the triangles counterclockwise.
     let (tangent, bitangent) = dual::tangent_frame(-pole);
@@ -236,6 +237,7 @@ fn sphere_delaunay(points: &[DVec3]) -> Result<Vec<[u32; 3]>, WorldgenError> {
         .map(|&[a, b, c]| [id(a), id(c), id(b)])
         .collect();
     let hull = &planar.hull;
+    let inner = triangles.len();
     triangles.extend((0..hull.len()).map(|k| [id(hull[k]), id(hull[(k + 1) % hull.len()]), 0]));
     // A closed triangulation has 2n - 4 triangles: none is missing nor repeated.
     if triangles.len() + 4 != 2 * points.len() {
@@ -243,7 +245,28 @@ fn sphere_delaunay(points: &[DVec3]) -> Result<Vec<[u32; 3]>, WorldgenError> {
             "the generators have no spherical triangulation",
         ));
     }
-    Ok(triangles)
+    // Side j of a delaunator triangle is side 2 - j of the reversed one.
+    let ours = |e: usize| (e - e % 3 + 2 - e % 3) as u32;
+    let mut twin = vec![NONE; 3 * triangles.len()];
+    let mut hull_side = vec![NONE; points.len()];
+    for (e, &o) in planar.halfedges.iter().enumerate() {
+        if o == delaunator::EMPTY {
+            hull_side[planar.triangles[e]] = ours(e);
+        } else {
+            twin[ours(e) as usize] = ours(o);
+        }
+    }
+    let m = hull.len();
+    for k in 0..m {
+        let fan = 3 * (inner + k);
+        // The fan side hull[k] -> hull[k + 1] faces the delaunator hull side leaving hull[k].
+        let side = hull_side[hull[k]];
+        twin[fan] = side;
+        twin[side as usize] = fan as u32;
+        twin[fan + 1] = (3 * (inner + (k + 1) % m) + 2) as u32;
+        twin[fan + 2] = (3 * (inner + (k + m - 1) % m) + 1) as u32;
+    }
+    Ok(Triangulation { triangles, twin })
 }
 
 /// Fewest border spacings across each side of a flat domain.
