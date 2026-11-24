@@ -1,5 +1,5 @@
 //! Debug exporter: runs the whole pipeline and writes one PNG map per layer (elevation, plates,
-//! crust, temperature, precipitation, humidity, wind, hydrology) and, on request, an OBJ mesh
+//! crust, temperature, precipitation, humidity, wind, hydrology, regions of each kind) and, on request, an OBJ mesh
 //! with one layer as vertex colors, to inspect any topology in an image viewer or in a 3D
 //! viewer (e.g. Blender, MeshLab).
 //!
@@ -22,7 +22,7 @@ use world_builder::{
     CellId, Crust, DEFAULT_JITTER, GeneratedWorld, PlanetBuilder, Tessellation, WorldGraph,
 };
 
-const LAYERS: [&str; 8] = [
+const LAYERS: [&str; 13] = [
     "elevation",
     "plates",
     "crust",
@@ -31,6 +31,11 @@ const LAYERS: [&str; 8] = [
     "humidity",
     "wind",
     "hydrology",
+    "landmasses",
+    "oceans",
+    "ranges",
+    "basins",
+    "biome-areas",
 ];
 
 /// How the surface is unrolled onto the image.
@@ -270,6 +275,21 @@ fn colors(world: &GeneratedWorld, layer: &str) -> Vec<[u8; 3]> {
                     let s = libm::powf(height[i].clamp(0.0, 1.0), 0.6);
                     [90.0 + 150.0 * s, 150.0 + 40.0 * s, 80.0 + 140.0 * s].map(|c| c as u8)
                 }
+            })
+        }
+        "landmasses" | "oceans" | "ranges" | "basins" | "biome-areas" => {
+            let regions = &world.regions;
+            let kind = match layer {
+                "landmasses" => regions.landmasses(),
+                "oceans" => regions.oceans(),
+                "ranges" => regions.mountain_ranges(),
+                "basins" => regions.drainage_basins(),
+                _ => regions.biome_areas(),
+            };
+            per_cell(&|i| match kind.cell_region()[i] {
+                Some(r) => hue(r.0 as f32 * 0.618_034),
+                None if ocean[i] => OCEAN,
+                None => [120, 120, 120],
             })
         }
         _ => unreachable!("layers are checked in main"),

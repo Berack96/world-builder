@@ -1,6 +1,8 @@
 use serde::{Deserialize, Serialize};
 
-use crate::{BiomeConfig, ClimateConfig, ElevationConfig, HydrologyConfig, TectonicsConfig};
+use crate::{
+    BiomeConfig, ClimateConfig, ElevationConfig, HydrologyConfig, RegionConfig, TectonicsConfig,
+};
 
 /// Parameters of the generation stages, with sensible defaults; consumers load it from any
 /// format through `serde`, the library reads no files.
@@ -18,4 +20,6 @@ pub struct WorldgenConfig {
     pub hydrology: HydrologyConfig,
     /// Biome table and smoothing.
     pub biomes: BiomeConfig,
+    /// Region segmentation.
+    pub regions: RegionConfig,
 }

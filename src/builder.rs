@@ -1,10 +1,10 @@
-//! Builder that runs the whole pipeline, from the graph to the biomes, in one call.
+//! Builder that runs the whole pipeline, from the graph to the regions, in one call.
 
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    BiomeLayer, ClimateLayer, ElevationLayer, HydrologyLayer, TectonicsLayer, Tessellation,
-    WorldGraph, WorldgenConfig, WorldgenError,
+    BiomeLayer, ClimateLayer, ElevationLayer, HydrologyLayer, RegionLayer, TectonicsLayer,
+    Tessellation, WorldGraph, WorldgenConfig, WorldgenError,
 };
 
 /// Complete output of the planet generation.
@@ -24,6 +24,8 @@ pub struct GeneratedWorld {
     pub hydrology: HydrologyLayer,
     /// Biome of each cell.
     pub biomes: BiomeLayer,
+    /// Land masses, oceans, mountain ranges, drainage basins and biome areas.
+    pub regions: RegionLayer,
 }
 
 /// Generates a [`GeneratedWorld`] from a tessellation, a seed and a [`WorldgenConfig`].
@@ -78,6 +80,7 @@ impl PlanetBuilder {
         config.climate.validate()?;
         config.hydrology.validate()?;
         config.biomes.validate()?;
+        config.regions.validate()?;
         let graph = WorldGraph::new(tessellation, seed, lloyd_iterations)?;
         let tectonics = TectonicsLayer::generate(&graph, &config.tectonics, seed)?;
         let elevation = ElevationLayer::generate(&graph, &tectonics, &config.elevation, seed)?;
@@ -87,6 +90,8 @@ impl PlanetBuilder {
         climate.update_with_air(&graph, &elevation, &hydrology, &config.climate, Some(&air))?;
         let biomes =
             BiomeLayer::generate(&graph, &elevation, &climate, &hydrology, &config.biomes)?;
+        let regions =
+            RegionLayer::generate(&graph, &elevation, &hydrology, &biomes, &config.regions)?;
         Ok(GeneratedWorld {
             seed,
             graph,
@@ -95,6 +100,7 @@ impl PlanetBuilder {
             climate,
             hydrology,
             biomes,
+            regions,
         })
     }
 }
