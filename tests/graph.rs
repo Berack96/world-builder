@@ -596,7 +596,8 @@ fn grid_bases_directions_and_polygons_are_consistent() {
                 assert!(reverse < -0.99);
                 let chord = local(&graph, i, graph.cell_position()[j.0 as usize]);
                 let d = graph.edge_distance()[edge.id()];
-                assert!((chord.length() - d).abs() < 0.01 * d);
+                // On a ring the tangent projection shortens an arc of length d by up to d^3 / 6.
+                assert!((chord.length() - d).abs() < 0.01 * d + d * d * d / 6.0);
                 assert!(chord.normalize().dot(Vec2::new(u.dot(e), u.dot(north))) > 0.999);
                 // The shared side is perpendicular to the generator chord.
                 let shared: Vec<_> = graph

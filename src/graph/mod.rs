@@ -86,21 +86,21 @@ pub enum Tessellation {
         /// Approximate number of cells.
         max_cells: usize,
     },
-    /// Finite plane tessellated with Poisson Disk Sampling + planar Voronoi.
+    /// Finite plane tessellated with stratified sampling + planar Voronoi.
     VoronoiPlane {
         /// Approximate number of cells.
         max_cells: usize,
         /// Width over height of the domain.
         aspect_ratio: f32,
     },
-    /// Two-dimensional torus tessellated with periodic Poisson Disk Sampling + Voronoi.
+    /// Two-dimensional torus tessellated with periodic stratified sampling + Voronoi.
     VoronoiTorus {
         /// Approximate number of cells.
         max_cells: usize,
         /// Width over height of the domain.
         aspect_ratio: f32,
     },
-    /// Cylindrical ring tessellated with Poisson Disk Sampling periodic in longitude.
+    /// Cylindrical ring tessellated with stratified sampling periodic in longitude.
     VoronoiRing {
         /// Approximate number of cells.
         max_cells: usize,

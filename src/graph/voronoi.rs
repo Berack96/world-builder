@@ -2,7 +2,7 @@
 //! with `delaunator`.
 
 use delaunator::Point;
-use glam::{DVec2, DVec3, IVec2};
+use glam::{DVec2, DVec3};
 use rand_core::SeedableRng;
 use rand_pcg::Pcg64;
 
@@ -246,12 +246,13 @@ fn sphere_delaunay(points: &[DVec3]) -> Result<Vec<[u32; 3]>, WorldgenError> {
     Ok(triangles)
 }
 
-/// Fewest Poisson disk radii across each side of a flat domain.
+/// Fewest border spacings across each side of a flat domain.
 const SPAN: f64 = 5.0;
 
 /// Generators of a flat `Voronoi*` tessellation of `[-half.x, half.x] x [-half.y, half.y]`,
-/// periodic on the axes with a non-zero `period`, and their Voronoi dual: about `count` Poisson
-/// disk samples plus evenly spaced points on the open borders, relaxed `lloyd_iterations` times.
+/// periodic on the axes with a non-zero `period`, and their Voronoi dual: about `count` points
+/// stratified on a grid plus evenly spaced points on the open borders, relaxed
+/// `lloyd_iterations` times.
 pub(super) fn flat(
     half: DVec2,
     period: DVec2,
@@ -266,7 +267,7 @@ pub(super) fn flat(
             reason: "too few cells for the domain and its ratio",
         });
     }
-    let (mut points, boundary) = poisson(half, period, radius, seed);
+    let (mut points, boundary) = stratified(half, period, radius, count, seed);
     // As on the sphere, flips repair the triangulation after each Lloyd step; the triangles
     // are put in the same canonical order as a new triangulation.
     let mut mesh: Option<Triangulation> = None;
@@ -296,9 +297,15 @@ pub(super) fn flat(
     flat::dual(points, boundary, &triangles, period)
 }
 
-/// Poisson disk samples at least `radius` apart (Bridson), with the minimum image on periodic
-/// axes, and points on the open borders, at most `radius` apart; true for the border points.
-fn poisson(half: DVec2, period: DVec2, radius: f64, seed: u64) -> (Vec<DVec2>, Vec<bool>) {
+/// About `count` points, one uniform in each cell of a grid over the domain, and points on the
+/// open borders, at most `radius` apart; true for the border points.
+fn stratified(
+    half: DVec2,
+    period: DVec2,
+    radius: f64,
+    count: usize,
+    seed: u64,
+) -> (Vec<DVec2>, Vec<bool>) {
     let open = DVec2::new(f64::from(period.x == 0.0), f64::from(period.y == 0.0));
     // Evenly spaced values along an axis, ends included only on an open axis.
     let spaced = |half: f64, open: bool| {
@@ -321,86 +328,14 @@ fn poisson(half: DVec2, period: DVec2, radius: f64, seed: u64) -> (Vec<DVec2>, V
 
     // Inner points keep the height of an equilateral triangle from the open borders.
     let inner = half - open * radius * libm::sqrt(0.75);
-    let inside = |p: DVec2| p.x.abs() <= inner.x && p.y.abs() <= inner.y;
-    // Grid of cells at most radius / sqrt(2) wide, each holding at most one inner point.
-    let cells = (2.0 * half * core::f64::consts::SQRT_2 / radius)
-        .ceil()
-        .max(DVec2::ONE);
-    let size = 2.0 * half / cells;
-    let reach = (radius / size).ceil().as_ivec2();
-    let cells = cells.as_ivec2();
-    let cell_of = |p: DVec2| {
-        // Truncating instead of flooring only changes negative values, which clamp to 0 anyway.
-        ((p + half) / size).as_ivec2().clamp(IVec2::ZERO, cells - 1)
-    };
-    // The point in each cell, infinitely far when there is none.
-    let mut grid = vec![DVec2::INFINITY; (cells.x * cells.y) as usize];
+    let side = libm::sqrt(4.0 * inner.x * inner.y / count.saturating_sub(border).max(1) as f64);
+    let cells = (2.0 * inner / side).floor().max(DVec2::ONE);
+    let size = 2.0 * inner / cells;
     let mut rng = Pcg64::seed_from_u64(seed);
-
-    // Grid offsets that can hold a point closer than `radius`, nearest first.
-    let mut offsets: Vec<IVec2> = (-reach.y..=reach.y)
-        .flat_map(|dy| (-reach.x..=reach.x).map(move |dx| IVec2::new(dx, dy)))
-        .filter(|o| ((o.abs() - 1).max(IVec2::ZERO).as_dvec2() * size).length() < radius)
-        .collect();
-    offsets.sort_by_key(|o| (o.length_squared(), o.y, o.x));
-    let steps: Vec<i32> = offsets.iter().map(|o| o.y * cells.x + o.x).collect();
-    let far_enough = |grid: &[DVec2], p: DVec2| {
-        let c = cell_of(p);
-        // Away from the grid edges no offset wraps and every point in reach is its own nearest
-        // image, so a flat index step is enough.
-        if c.cmpge(reach).all() && (c + reach).cmplt(cells).all() {
-            let base = c.y * cells.x + c.x;
-            return steps
-                .iter()
-                .all(|&k| (grid[(base + k) as usize] - p).length_squared() >= radius * radius);
-        }
-        offsets.iter().all(|&o| {
-            let mut n = c + o;
-            for (n, cells, open) in [(&mut n.x, cells.x, open.x), (&mut n.y, cells.y, open.y)] {
-                if !(0..cells).contains(n) {
-                    if open > 0.0 {
-                        return true;
-                    }
-                    // Offsets reach less than one period, so one wrap is enough.
-                    *n += if *n < 0 { cells } else { -cells };
-                }
-            }
-            let mut d = grid[(n.y * cells.x + n.x) as usize] - p;
-            // Minimum image on the periodic axes.
-            for (d, half, period) in [(&mut d.x, half.x, period.x), (&mut d.y, half.y, period.y)] {
-                if period > 0.0 && d.abs() > half {
-                    *d -= period * d.signum();
-                }
-            }
-            d.length_squared() >= radius * radius
-        })
-    };
-
-    if inner.x > 0.0 && inner.y > 0.0 {
-        let first = (DVec2::new(unit(&mut rng), unit(&mut rng)) * 2.0 - 1.0) * inner;
-        let c = cell_of(first);
-        grid[(c.y * cells.x + c.x) as usize] = first;
-        points.push(first);
-    }
-    // Each inner point, in insertion order, throws its candidates once.
-    let mut next = border;
-    while next < points.len() {
-        let center = points[next];
-        next += 1;
-        for _ in 0..30 {
-            // Uniform in the annulus [radius, 2 radius], by rejection in the square.
-            let offset = loop {
-                let d = (DVec2::new(unit(&mut rng), unit(&mut rng)) * 2.0 - 1.0) * 2.0 * radius;
-                if (radius * radius..=4.0 * radius * radius).contains(&d.length_squared()) {
-                    break d;
-                }
-            };
-            let candidate = flat::wrap(center + offset, period);
-            if inside(candidate) && far_enough(&grid, candidate) {
-                let c = cell_of(candidate);
-                grid[(c.y * cells.x + c.x) as usize] = candidate;
-                points.push(candidate);
-            }
+    for y in 0..cells.y as u32 {
+        for x in 0..cells.x as u32 {
+            let cell = DVec2::new(f64::from(x) + unit(&mut rng), f64::from(y) + unit(&mut rng));
+            points.push(-inner + cell * size);
         }
     }
     let boundary = (0..points.len()).map(|i| i < border).collect();
