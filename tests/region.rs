@@ -117,13 +117,22 @@ fn a_basin_holds_the_land_upstream_of_one_outlet() {
     let world = sphere();
     let ocean = world.elevation.cell_is_ocean();
     let basins = world.regions.drainage_basins();
-    let mut outlets = vec![0; basins.len()];
+    let lake = world.hydrology.cell_lake();
+    let mut outlets: Vec<Vec<(bool, u32)>> = vec![Vec::new(); basins.len()];
     for i in (0..ocean.len()).filter(|&i| !ocean[i]) {
         match downstream(&world, i).filter(|&j| !ocean[j]) {
             Some(j) => assert_eq!(basins.cell_region()[j], basins.cell_region()[i]),
-            None => outlets[basins.cell_region()[i].unwrap().0 as usize] += 1,
+            // A lake with no outlet drains nowhere from every cell: it counts once.
+            None => {
+                let basin = &mut outlets[basins.cell_region()[i].unwrap().0 as usize];
+                let key = lake[i].map_or((false, i as u32), |l| (true, l));
+                if !basin.contains(&key) {
+                    basin.push(key);
+                }
+            }
         }
     }
+    let outlets: Vec<usize> = outlets.iter().map(Vec::len).collect();
     assert!(outlets.iter().all(|&o| o == 1), "one outlet per basin");
     assert!(basins.len() > 1);
 }

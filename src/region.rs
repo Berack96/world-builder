@@ -221,6 +221,17 @@ fn outlets(graph: &WorldGraph, ocean: &[bool], hydrology: &HydrologyLayer) -> Ve
             Some(j.0 as usize).filter(|&j| !ocean[j])
         })
         .collect();
+    // Every cell of a lake with no outlet drains nowhere: its lowest cell id stands for all.
+    let lake = hydrology.cell_lake();
+    let mut lake_first = Vec::new();
+    for (i, l) in lake.iter().enumerate() {
+        if let Some(l) = *l {
+            if lake_first.len() <= l as usize {
+                lake_first.resize(l as usize + 1, u32::MAX);
+            }
+            lake_first[l as usize] = lake_first[l as usize].min(i as u32);
+        }
+    }
     let mut outlet: Vec<Option<u32>> = vec![None; n];
     let mut path = Vec::new();
     for start in (0..n).filter(|&i| !ocean[i]) {
@@ -230,7 +241,7 @@ fn outlets(graph: &WorldGraph, ocean: &[bool], hydrology: &HydrologyLayer) -> Ve
             match down[i] {
                 Some(j) => i = j,
                 None => {
-                    outlet[i] = Some(i as u32);
+                    outlet[i] = Some(lake[i].map_or(i as u32, |l| lake_first[l as usize]));
                     break;
                 }
             }
