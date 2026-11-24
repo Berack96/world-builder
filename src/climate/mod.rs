@@ -98,7 +98,7 @@ impl Default for ClimateConfig {
 }
 
 impl ClimateConfig {
-    fn validate(&self) -> Result<(), WorldgenError> {
+    pub(crate) fn validate(&self) -> Result<(), WorldgenError> {
         let invalid = |name, reason| Err(WorldgenError::InvalidParameter { name, reason });
         if !(0.0..=FRAC_PI_2).contains(&self.axial_tilt) {
             return invalid("axial_tilt", "must be in [0, pi/2]");

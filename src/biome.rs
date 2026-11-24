@@ -125,7 +125,7 @@ impl Default for BiomeConfig {
 }
 
 impl BiomeConfig {
-    fn validate(&self) -> Result<(), WorldgenError> {
+    pub(crate) fn validate(&self) -> Result<(), WorldgenError> {
         let invalid = |reason| {
             Err(WorldgenError::InvalidParameter {
                 name: "biomes",
