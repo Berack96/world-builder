@@ -60,14 +60,33 @@ pub(super) fn erode(
     let mut order: Vec<u32> = Vec::with_capacity(n);
     let mut donors = vec![0u32; n + 1];
     let mut stack = Vec::new();
+    // Area of each cell in mean cell areas: what it drains on its own.
+    let cell_units: Vec<f32> = areas
+        .iter()
+        .map(|&a| (f64::from(a) / mean_area) as f32)
+        .collect();
     let mut drained = Vec::new();
     for iteration in 0..config.erosion_iterations {
         if iteration == 0 {
-            // A Priority-Flood drains the original depressions through their spill points.
-            let seeds = (0..n).filter(|&i| elevation[i] <= 0.0).map(VertexId::new);
+            // A Priority-Flood drains the original depressions through their spill points,
+            // over the land and the sea cells on the coast: the others flood nothing.
+            let keep: Vec<bool> = (0..n)
+                .map(|i| {
+                    elevation[i] > 0.0
+                        || graph
+                            .neighbors(CellId(i as u32))
+                            .any(|(_, j)| elevation[j.0 as usize] > 0.0)
+                })
+                .collect();
+            let view = graph
+                .topology()
+                .filtered_view(|v, _| keep[v.id()], |_| true);
+            let seeds = (0..n)
+                .filter(|&i| keep[i] && elevation[i] <= 0.0)
+                .map(VertexId::new);
             order.clear();
             for (v, flooded) in PriorityFlood
-                .visit(graph.topology(), seeds, |v| f64::from(elevation[v.id()]))
+                .visit(&view, seeds, |v| f64::from(elevation[v.id()]))
                 .expect("seeds are cells of the graph")
             {
                 let i = v.id();
@@ -96,10 +115,7 @@ pub(super) fn erode(
             });
             receivers_first(&receiver, &mut donors, &mut stack, &mut order);
         }
-        drained = areas
-            .iter()
-            .map(|&a| (f64::from(a) / mean_area) as f32)
-            .collect();
+        drained.clone_from(&cell_units);
         for &i in order.iter().rev() {
             let (j, _) = receiver[i as usize];
             if j != NONE && elevation[i as usize] > 0.0 {
@@ -146,8 +162,7 @@ pub(super) fn erode(
             &order,
             &receiver,
             &drained,
-            areas,
-            mean_area,
+            &cell_units,
             mean_edge,
             config,
         );
@@ -165,8 +180,7 @@ fn transport(
     order: &[u32],
     receiver: &[(u32, f32)],
     drained: &[f32],
-    areas: &[f32],
-    mean_area: f64,
+    cell_units: &[f32],
     mean_edge: f64,
     config: &ElevationConfig,
 ) {
@@ -181,7 +195,7 @@ fn transport(
         }
         let j = j as usize;
         let below = elevation[j].max(0.0);
-        let cells = (f64::from(areas[i]) / mean_area) as f32;
+        let cells = cell_units[i];
         let mut q = load[i];
         if elevation[i] <= below {
             q = 0.0;
@@ -244,7 +258,10 @@ fn receivers_first(
     }
     order.clear();
     stack.clear();
-    stack.extend((0..n as u32).filter(|&i| receiver[i as usize].0 == NONE));
+    // Roots without donors (the open sea) would only add idle cells to the order.
+    stack.extend((0..n as u32).filter(|&i| {
+        receiver[i as usize].0 == NONE && donors[i as usize] < donors[i as usize + 1]
+    }));
     while let Some(c) = stack.pop() {
         order.push(c);
         let c = c as usize;

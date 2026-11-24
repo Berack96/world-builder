@@ -7,8 +7,6 @@ mod season;
 mod temperature;
 mod wind;
 
-use std::cmp::Reverse;
-use std::collections::BinaryHeap;
 use std::f32::consts::{FRAC_PI_2, FRAC_PI_3, FRAC_PI_6};
 
 use bergraph::graph_view::GraphView;
@@ -18,7 +16,7 @@ use rand_pcg::Pcg64;
 use serde::{Deserialize, Serialize};
 
 use crate::tectonics::MAX_PARAMETER;
-use crate::{CellId, EdgeId, ElevationLayer, HydrologyLayer, WorldGraph, WorldgenError, seed};
+use crate::{CellId, ElevationLayer, HydrologyLayer, WorldGraph, WorldgenError, par, seed};
 
 /// Bound of the updates of [`Transport::advect`], in total, as a multiple of the cell count.
 const MAX_SWEEPS: u64 = 2_000;
@@ -221,16 +219,17 @@ impl ClimateLayer {
         let prevailing = wind::winds(graph, config, &latitude, &land_height);
         let cell_wind = if config.thermal_wind_strength > 0.0 && range != 0.0 {
             let first_current = current::currents(graph, &latitude, &prevailing, is_ocean);
+            let (first_air, first_water) = par::join(
+                || Transport::new(graph, &prevailing),
+                || Transport::new(graph, &first_current),
+            );
             let (first, _) = temperature::temperatures(
                 graph,
                 config,
                 &sea_level,
                 &land_height,
                 is_ocean,
-                (
-                    &Transport::new(graph, &prevailing),
-                    &Transport::new(graph, &first_current),
-                ),
+                (&first_air, &first_water),
             )?;
             let anomaly: Vec<f32> = (0..first.len())
                 .map(|i| first[i] + config.elevation_lapse * land_height[i] - sea_level[i])
@@ -241,14 +240,17 @@ impl ClimateLayer {
         };
 
         let cell_current = current::currents(graph, &latitude, &cell_wind, is_ocean);
-        let air = Transport::new(graph, &cell_wind);
+        let (air, water) = par::join(
+            || Transport::new(graph, &cell_wind),
+            || Transport::new(graph, &cell_current),
+        );
         let (cell_temperature, marine) = temperature::temperatures(
             graph,
             config,
             &sea_level,
             &land_height,
             is_ocean,
-            (&air, &Transport::new(graph, &cell_current)),
+            (&air, &water),
         )?;
         let cell_seasonal_range = (0..latitude.len())
             .map(|i| {
@@ -399,6 +401,11 @@ pub(super) struct Transport {
 }
 
 impl Transport {
+    /// Total fluxes into and out of cell `i`.
+    pub(super) fn fluxes(&self, i: usize) -> (f32, f32) {
+        (self.incoming[i], self.outflow[i])
+    }
+
     pub(super) fn new(graph: &WorldGraph, velocity: &[Vec3]) -> Self {
         let edges = graph.topology().edges();
         let cell_count = graph.cell_count() as usize;
@@ -527,71 +534,64 @@ impl Transport {
     }
 }
 
-/// Cells ordered so that each comes after the cells whose net flux flows into it; a cycle is
-/// broken at the reached cell with the fewest upstream cells left, so the order keeps following
-/// the flow and a Gauss-Seidel sweep carries values along whole streamlines.
+/// Cells in reverse postorder of a depth-first search along the net flux: each comes after the
+/// cells whose net flux flows into it, except where that flux closes a cycle. The search starts
+/// from the cells nothing flows into, then from the rest by id, and follows the strongest
+/// downwind flux last, so it lands right after its cell and a Gauss-Seidel sweep carries values
+/// along whole streamlines.
 fn upwind_order(graph: &WorldGraph, flux: &[f32]) -> Vec<usize> {
     let cell_count = graph.cell_count() as usize;
     let edges = graph.topology().edges();
-    // Only the net flux of each side orders the cells: where the wind runs along a side both
-    // half-edges carry a little, which would tie every such pair into a cycle.
-    let downwind = |edge: EdgeId| {
-        let twin = edges.twin(edge).expect("the graph is undirected");
-        flux[edge.id()] > flux[twin.id()]
-    };
-    let mut pending = vec![0u32; cell_count];
+    // Downwind neighbors of each cell by increasing net flux, ties in neighbor order. Only the
+    // net flux of each side orders the cells: where the wind runs along a side both half-edges
+    // carry a little, which would tie every such pair into a cycle.
+    let mut down: Vec<(f32, u32)> = Vec::with_capacity(flux.len() / 2);
+    let mut down_offsets = Vec::with_capacity(cell_count + 1);
+    down_offsets.push(0);
+    let mut upstream = vec![false; cell_count];
     for i in 0..cell_count {
+        let start = down.len();
         for (edge, j) in graph.neighbors(CellId(i as u32)) {
-            if downwind(edge) {
-                pending[j.0 as usize] += 1;
+            let twin = edges.twin(edge).expect("the graph is undirected");
+            let net = flux[edge.id()] - flux[twin.id()];
+            if net > 0.0 {
+                upstream[j.0 as usize] = true;
+                down.push((net, j.0));
             }
         }
+        down[start..].sort_by(|a, b| a.0.total_cmp(&b.0));
+        down_offsets.push(down.len());
     }
-    let mut ready: Vec<usize> = (0..cell_count).filter(|&i| pending[i] == 0).collect();
-    let mut done = vec![false; cell_count];
-    let mut order = Vec::with_capacity(cell_count);
-    // Cells with some upstream neighbor done, by fewest upstream neighbors left, then by id,
-    // packed in one key.
-    let key = |left: u32, j: usize| Reverse(u64::from(left) << 32 | j as u64);
-    let mut frontier = BinaryHeap::new();
-    let mut next = 0;
-    loop {
-        while let Some(i) = ready.pop() {
-            if done[i] {
-                continue;
-            }
-            done[i] = true;
-            order.push(i);
-            for (edge, j) in graph.neighbors(CellId(i as u32)) {
-                let j = j.0 as usize;
-                if downwind(edge) && !done[j] {
-                    pending[j] -= 1;
-                    if pending[j] == 0 {
-                        ready.push(j);
-                    } else {
-                        frontier.push(key(pending[j], j));
-                    }
-                }
-            }
-        }
-        while let Some(Reverse(packed)) = frontier.pop() {
-            let (left, j) = ((packed >> 32) as u32, packed as u32 as usize);
-            if !done[j] && left == pending[j] {
-                ready.push(j);
-                break;
-            }
-        }
-        if !ready.is_empty() {
+
+    let mut visited = vec![false; cell_count];
+    let mut postorder = Vec::with_capacity(cell_count);
+    // Cell and next downwind neighbor to follow.
+    let mut stack: Vec<(usize, usize)> = Vec::new();
+    let roots = (0..cell_count)
+        .filter(|&i| !upstream[i])
+        .chain(0..cell_count);
+    for root in roots {
+        if visited[root] {
             continue;
         }
-        while next < cell_count && done[next] {
-            next += 1;
+        visited[root] = true;
+        stack.push((root, down_offsets[root]));
+        while let Some((cell, next)) = stack.last_mut() {
+            if *next == down_offsets[*cell + 1] {
+                postorder.push(*cell);
+                stack.pop();
+                continue;
+            }
+            let j = down[*next].1 as usize;
+            *next += 1;
+            if !visited[j] {
+                visited[j] = true;
+                stack.push((j, down_offsets[j]));
+            }
         }
-        if next == cell_count {
-            return order;
-        }
-        ready.push(next);
     }
+    postorder.reverse();
+    postorder
 }
 
 #[cfg(test)]

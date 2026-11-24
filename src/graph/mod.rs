@@ -527,42 +527,38 @@ impl WorldGraph {
                 )
             })
             .collect();
-        let (topology, _) = GraphBuilder::new()
+        let (topology, ids) = GraphBuilder::new()
             .with_vertices(vec![(); mesh.points.len()])
             .build_csr_undirected::<u32>(&edges)
             .map_err(|_| WorldgenError::InvalidParameter {
                 name: "max_cells",
                 reason: "too many cells",
             })?;
-
-        // Undirected edge of each pair of cells, looked up by binary search.
-        let mut pairs: Vec<((u32, u32), usize)> = mesh
-            .edges
-            .iter()
-            .enumerate()
-            .flat_map(|(k, e)| [((e[0], e[1]), k), ((e[1], e[0]), k)])
-            .collect();
-        pairs.sort_unstable();
         let offset = |from: DVec2, to: DVec2| flat::wrap(to - from, mesh.period);
 
         let half_edges = 2 * edges.len();
         let mut edge_distance = vec![0.0; half_edges];
         let mut edge_shared_length = vec![0.0; half_edges];
         let mut edge_direction = vec![Vec3::ZERO; half_edges];
-        for (i, &p) in mesh.points.iter().enumerate() {
-            let (du, dv) = surface.axes(p);
-            for edge in topology.edges().of(VertexId::new(i)) {
-                let j = edge.to.id();
-                let k = pairs
-                    .binary_search_by_key(&(i as u32, j as u32), |&(pair, _)| pair)
-                    .map_err(|_| WorldgenError::DegenerateMesh("an edge has no shared side"))?;
-                let [_, _, x, y] = mesh.edges[pairs[k].1];
-                let delta = offset(p, mesh.points[j]);
-                let e = edge.key.id();
-                edge_distance[e] = delta.length() as f32;
-                edge_shared_length[e] =
-                    offset(mesh.corners[x as usize], mesh.corners[y as usize]).length() as f32;
-                edge_direction[e] = (delta.x * du + delta.y * dv).normalize().as_vec3();
+        let csr = topology.edges();
+        // Computed per edge on its own, from each end, then written to both half-edges in order.
+        let from = |a: usize, b: usize| {
+            let (p, (du, dv)) = (mesh.points[a], surface.axes(mesh.points[a]));
+            let delta = offset(p, mesh.points[b]);
+            let direction = (delta.x * du + delta.y * dv).normalize().as_vec3();
+            (delta.length() as f32, direction)
+        };
+        let metrics = par::map(mesh.edges.len(), |k| {
+            let [a, b, x, y] = mesh.edges[k].map(|v| v as usize);
+            let side = offset(mesh.corners[x], mesh.corners[y]).length() as f32;
+            (side, from(a, b), from(b, a))
+        });
+        for (&(side, forward, backward), &id) in metrics.iter().zip(&ids) {
+            let twin = csr.twin(id).expect("the graph is undirected");
+            for (e, (distance, direction)) in [(id.id(), forward), (twin.id(), backward)] {
+                edge_distance[e] = distance;
+                edge_shared_length[e] = side;
+                edge_direction[e] = direction;
             }
         }
 
@@ -574,20 +570,24 @@ impl WorldGraph {
         let mut cell_polygon_offsets = Vec::with_capacity(n + 1);
         let mut cell_polygon_vertices = Vec::with_capacity(n * 6);
         cell_polygon_offsets.push(0);
-        for (i, (&p, polygon)) in mesh.points.iter().zip(&mesh.polygons).enumerate() {
+        // Computed per cell on its own; the first non-convex cell in order is the error.
+        let cells = par::map(n, |i| {
+            let (p, polygon) = (mesh.points[i], &mesh.polygons[i]);
             let corner = |k: usize| offset(p, mesh.corners[polygon[k % polygon.len()] as usize]);
             // Border points can lie on their own polygon, so only the corners turn strictly.
             let convex = (0..polygon.len()).all(|k| {
                 let (a, b, c) = (corner(k), corner(k + 1), corner(k + 2));
                 (b - a).perp_dot(c - b) > 0.0 && a.perp_dot(b) >= 0.0
             });
-            if !convex {
+            convex.then(|| (flat::area_and_centroid(&mesh, i).0 as f32, surface.basis(p)))
+        });
+        for (cell, polygon) in cells.into_iter().zip(&mesh.polygons) {
+            let Some((area, (east, north))) = cell else {
                 return Err(WorldgenError::DegenerateMesh(
                     "a cell polygon is not convex",
                 ));
-            }
-            cell_area.push(flat::area_and_centroid(&mesh, i).0 as f32);
-            let (east, north) = surface.basis(p);
+            };
+            cell_area.push(area);
             cell_normal.push(east.cross(north).as_vec3());
             cell_tangent_east.push(east.as_vec3());
             cell_tangent_north.push(north.as_vec3());

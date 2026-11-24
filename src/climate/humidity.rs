@@ -5,7 +5,7 @@
 use glam::Vec3;
 
 use super::{ClimateConfig, Transport};
-use crate::{CellId, WorldGraph, WorldgenError};
+use crate::{CellId, WorldGraph, WorldgenError, par};
 
 /// Gamma and floor of the moisture capacity curve over the normalized temperature, as in
 /// worldengine's precipitation.
@@ -52,26 +52,44 @@ pub(super) fn moisture(
         })
         .collect();
     let areas = graph.cell_area();
-    let rain: Vec<f32> = (0..capacity.len())
-        .map(|i| {
-            let mut rain = 1.0 / config.rain_distance;
-            if !is_ocean[i] {
-                // Finite volume gradient of the relief, from the shared sides.
-                let mut gradient = Vec3::ZERO;
-                for (edge, j) in graph.neighbors(CellId(i as u32)) {
-                    gradient += graph.edge_direction()[edge.id()]
-                        * (graph.edge_shared_length()[edge.id()]
-                            * 0.5
-                            * (land_height[j.0 as usize] - land_height[i]));
-                }
-                rain += config.rain_shadow_strength * wind[i].dot(gradient / areas[i]).max(0.0);
+    let rain = par::map(capacity.len(), |i| {
+        let mut rain = 1.0 / config.rain_distance;
+        if !is_ocean[i] {
+            // Finite volume gradient of the relief, from the shared sides.
+            let mut gradient = Vec3::ZERO;
+            for (edge, j) in graph.neighbors(CellId(i as u32)) {
+                gradient += graph.edge_direction()[edge.id()]
+                    * (graph.edge_shared_length()[edge.id()]
+                        * 0.5
+                        * (land_height[j.0 as usize] - land_height[i]));
             }
-            rain
-        })
-        .collect();
+            rain += config.rain_shadow_strength * wind[i].dot(gradient / areas[i]).max(0.0);
+        }
+        rain
+    });
     let exchange = config.evaporation_rate;
-    // The sweeps start from the previous humidity, if any: it is already close.
-    let guess = previous.map_or_else(|| vec![0.0; capacity.len()], <[f32]>::to_vec);
+    // The sweeps start from the previous humidity, if any: it is already close. Otherwise
+    // the ocean starts at the balance it would reach with the same humidity flowing in.
+    let guess = previous.map_or_else(
+        || {
+            (0..capacity.len())
+                .map(|i| {
+                    if !is_ocean[i] {
+                        return 0.0;
+                    }
+                    let (incoming, outflow) = transport.fluxes(i);
+                    let sink = outflow - incoming + areas[i] * (rain[i] + exchange);
+                    let ceiling = 3.0 * capacity[i];
+                    if sink > 0.0 {
+                        (areas[i] * exchange * capacity[i] / sink).min(ceiling)
+                    } else {
+                        ceiling
+                    }
+                })
+                .collect()
+        },
+        <[f32]>::to_vec,
+    );
     let humidity = transport.advect(guess, |i, inflow, _, outflow| {
         let kept = if is_ocean[i] {
             1.0

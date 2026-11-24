@@ -100,6 +100,17 @@ pub(super) fn circumcenters(points: &[DVec3], triangles: &[[u32; 3]]) -> Vec<DVe
     })
 }
 
+/// Key in `[-2, 2]` that orders directions `(x, y)` like `atan2(y, x)`, with the same cut at
+/// -pi, without trigonometry.
+pub(super) fn pseudo_angle(y: f64, x: f64) -> f64 {
+    let d = x / (x.abs() + y.abs());
+    if y.is_sign_negative() {
+        d - 1.0
+    } else {
+        1.0 - d
+    }
+}
+
 /// Orthonormal basis of the plane tangent to the unit vector `n`, right-handed with `n`.
 pub(super) fn tangent_frame(n: DVec3) -> (DVec3, DVec3) {
     let reference = if n.x.abs() > 0.9 { DVec3::Y } else { DVec3::X };
@@ -121,27 +132,51 @@ pub(super) fn polygons(
         }
     }
     par::for_each_mut(&mut polygons, |i, polygon| {
-        let point = points[i];
-        let (tangent, bitangent) = tangent_frame(point);
-        let angle = |t: u32| {
-            let v = centers[t as usize] - point;
-            libm::atan2(v.dot(bitangent), v.dot(tangent))
-        };
-        // Each angle computed once, not at every comparison.
-        let mut keyed: Vec<(f64, u32)> = polygon.iter().map(|&t| (angle(t), t)).collect();
-        keyed.sort_unstable_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
-        polygon.clear();
-        polygon.extend(keyed.iter().map(|&(_, t)| t));
+        sort_around(points[i], polygon, centers);
     });
     polygons
+}
+
+/// Sorts the triangles around `point` counterclockwise seen from outside, by the angle of their
+/// circumcenters and then by id.
+fn sort_around(point: DVec3, polygon: &mut Vec<u32>, centers: &[DVec3]) {
+    let (tangent, bitangent) = tangent_frame(point);
+    let angle = |t: u32| {
+        let v = centers[t as usize] - point;
+        pseudo_angle(v.dot(bitangent), v.dot(tangent))
+    };
+    // Each angle computed once, not at every comparison.
+    let mut keyed: Vec<(f64, u32)> = polygon.iter().map(|&t| (angle(t), t)).collect();
+    keyed.sort_unstable_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+    polygon.clear();
+    polygon.extend(keyed.iter().map(|&(_, t)| t));
 }
 
 /// One Lloyd iteration: moves each point to the centroid of its Voronoi polygon.
 pub(super) fn relax(points: &mut [DVec3], triangles: &[[u32; 3]]) {
     let centers = circumcenters(points, triangles);
-    let polygons = polygons(points, triangles, &centers);
+    // Triangles around each point, gathered by counting sort.
+    let mut offsets = vec![0u32; points.len() + 1];
+    for triangle in triangles {
+        for &v in triangle {
+            offsets[v as usize + 1] += 1;
+        }
+    }
+    for k in 0..points.len() {
+        offsets[k + 1] += offsets[k];
+    }
+    let mut fans = vec![0u32; offsets[points.len()] as usize];
+    let mut next = offsets.clone();
+    for (t, triangle) in triangles.iter().enumerate() {
+        for &v in triangle {
+            fans[next[v as usize] as usize] = t as u32;
+            next[v as usize] += 1;
+        }
+    }
     par::for_each_mut(points, |i, point| {
-        *point = area_and_centroid(*point, &polygons[i], &centers).1;
+        let mut polygon = fans[offsets[i] as usize..offsets[i + 1] as usize].to_vec();
+        sort_around(*point, &mut polygon, &centers);
+        *point = area_and_centroid(*point, &polygon, &centers).1;
     });
 }
 

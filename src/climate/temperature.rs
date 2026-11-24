@@ -38,18 +38,24 @@ pub(super) fn temperatures(
     // Temperature is carried, not accumulated: each cell mixes the water or air flowing in
     // with the local value, whatever the divergence of the flow.
     let mixing = 1.0 / config.current_mixing_distance;
-    let water = current.advect(vec![0.0; areas.len()], |i, inflow, incoming, _| {
-        if !is_ocean[i] {
-            return sea_level[i];
-        }
-        let local = areas[i] * mixing;
-        (inflow + local * sea_level[i]) / (incoming + local)
-    })?;
+    let water = || {
+        // The sweeps start from the local temperatures.
+        current.advect(sea_level.to_vec(), |i, inflow, incoming, _| {
+            if !is_ocean[i] {
+                return sea_level[i];
+            }
+            let local = areas[i] * mixing;
+            (inflow + local * sea_level[i]) / (incoming + local)
+        })
+    };
 
     // Share of marine air over each cell and the sea temperature it carries.
     let decay = 1.0 / config.rain_distance;
-    let marine_air = |source: &dyn Fn(usize) -> f32| {
-        wind.advect(vec![0.0; areas.len()], |i, inflow, incoming, _| {
+    let marine_air = |source: &(dyn Fn(usize) -> f32 + Sync)| {
+        let guess = (0..areas.len())
+            .map(|i| if is_ocean[i] { source(i) } else { 0.0 })
+            .collect();
+        wind.advect(guess, |i, inflow, incoming, _| {
             if is_ocean[i] {
                 source(i)
             } else {
@@ -57,7 +63,8 @@ pub(super) fn temperatures(
             }
         })
     };
-    let marine = marine_air(&|_| 1.0)?;
+    let (water, marine) = par::join(water, || marine_air(&|_| 1.0));
+    let (water, marine) = (water?, marine?);
     let marine_heat = marine_air(&|i| water[i])?;
 
     let temperature = (0..sea_level.len())

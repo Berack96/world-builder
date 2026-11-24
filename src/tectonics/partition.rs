@@ -95,14 +95,11 @@ pub(super) fn grow_plates(
     let frequency = f64::from(config.boundary_warp_frequency);
     let strength = f64::from(config.boundary_warp_strength);
     let domain = NoiseDomain::new(graph);
-    let warp_factor: Vec<f64> = graph
-        .cell_position()
-        .iter()
-        .map(|&p| {
-            let sample = domain.get(&warp, p, frequency);
-            (1.0 + strength * sample).max(MIN_WARP_FACTOR)
-        })
-        .collect();
+    let positions = graph.cell_position();
+    let warp_factor = par::map(n, |i| {
+        let sample = domain.get(&warp, positions[i], frequency);
+        (1.0 + strength * sample).max(MIN_WARP_FACTOR)
+    });
 
     while let Some(Entry(current, cell)) = heap.pop() {
         if current > cost[cell as usize] {
