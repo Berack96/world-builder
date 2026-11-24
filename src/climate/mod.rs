@@ -201,10 +201,9 @@ impl ClimateLayer {
             .collect();
         let tilt = f64::from(config.axial_tilt);
         let range = config.temperature_equator - config.temperature_pole;
-        let cell_insolation = latitude
-            .iter()
-            .map(|&l| season::mean_insolation(f64::from(l), tilt) as f32)
-            .collect();
+        let cell_insolation = par::map(latitude.len(), |i| {
+            season::mean_insolation(f64::from(latitude[i]), tilt) as f32
+        });
         let land_height: Vec<f32> = elevation
             .cell_elevation()
             .iter()
@@ -252,14 +251,12 @@ impl ClimateLayer {
             is_ocean,
             (&air, &water),
         )?;
-        let cell_seasonal_range = (0..latitude.len())
-            .map(|i| {
-                config.seasonal_amplitude
-                    * range.abs()
-                    * season::seasonal_swing(f64::from(latitude[i]), tilt) as f32
-                    * (1.0 - config.ocean_seasonal_damping * marine[i])
-            })
-            .collect();
+        let cell_seasonal_range = par::map(latitude.len(), |i| {
+            config.seasonal_amplitude
+                * range.abs()
+                * season::seasonal_swing(f64::from(latitude[i]), tilt) as f32
+                * (1.0 - config.ocean_seasonal_damping * marine[i])
+        });
         let moisture = humidity::moisture(
             graph,
             config,
@@ -419,15 +416,12 @@ impl Transport {
                 *out += f;
             }
         }
-        let mut influx = vec![0.0f32; flux.len()];
-        let mut incoming = vec![0.0f32; cell_count];
-        for (i, total) in incoming.iter_mut().enumerate() {
-            for (edge, _) in graph.neighbors(CellId(i as u32)) {
-                let f = flux[edges.twin(edge).expect("the graph is undirected").id()];
-                influx[edge.id()] = f;
-                *total += f;
-            }
-        }
+        let influx = |edge| flux[edges.twin(edge).expect("the graph is undirected").id()];
+        let incoming = par::map(cell_count, |i| {
+            graph
+                .neighbors(CellId(i as u32))
+                .fold(0.0f32, |total, (edge, _)| total + influx(edge))
+        });
         let order = upwind_order(graph, &flux);
         let mut rank = vec![0u32; cell_count];
         for (r, &i) in order.iter().enumerate() {
@@ -441,8 +435,9 @@ impl Transport {
         target_offsets.push(0);
         for &i in &order {
             for (edge, j) in graph.neighbors(CellId(i as u32)) {
-                if influx[edge.id()] != 0.0 {
-                    sources.push((j.0, influx[edge.id()]));
+                let f = influx(edge);
+                if f != 0.0 {
+                    sources.push((j.0, f));
                 }
                 if flux[edge.id()] > 0.0 {
                     targets.push(rank[j.0 as usize]);
