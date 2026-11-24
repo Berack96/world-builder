@@ -19,8 +19,7 @@ use std::path::{Path, PathBuf};
 
 use glam::Vec3;
 use world_builder::{
-    CellId, ClimateConfig, ClimateLayer, Crust, DEFAULT_JITTER, ElevationConfig, ElevationLayer,
-    HydrologyConfig, HydrologyLayer, TectonicsConfig, TectonicsLayer, Tessellation, WorldGraph,
+    CellId, Crust, DEFAULT_JITTER, GeneratedWorld, PlanetBuilder, Tessellation, WorldGraph,
 };
 
 const LAYERS: [&str; 8] = [
@@ -33,15 +32,6 @@ const LAYERS: [&str; 8] = [
     "wind",
     "hydrology",
 ];
-
-/// Every layer of one generated world.
-struct World {
-    graph: WorldGraph,
-    tectonics: TectonicsLayer,
-    elevation: ElevationLayer,
-    climate: ClimateLayer,
-    hydrology: HydrologyLayer,
-}
 
 /// How the surface is unrolled onto the image.
 #[derive(Clone, Copy)]
@@ -80,7 +70,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         }
     }
     let (tessellation, projection) = tessellation(&topology, cells)?;
-    let world = generate(tessellation, seed)?;
+    let world = PlanetBuilder::new(tessellation, seed).build()?;
     std::fs::create_dir_all(&out)?;
     for layer in &layers {
         let colors = colors(&world, layer);
@@ -167,25 +157,6 @@ fn tessellation(name: &str, max_cells: usize) -> Result<(Tessellation, Projectio
     })
 }
 
-fn generate(tessellation: Tessellation, seed: u64) -> Result<World, Box<dyn Error>> {
-    let graph = WorldGraph::new(tessellation, seed, None)?;
-    let tectonics = TectonicsLayer::generate(&graph, &TectonicsConfig::default(), seed)?;
-    let elevation =
-        ElevationLayer::generate(&graph, &tectonics, &ElevationConfig::default(), seed)?;
-    let climate_config = ClimateConfig::default();
-    let mut climate = ClimateLayer::generate(&graph, &elevation, &climate_config, seed)?;
-    let hydrology =
-        HydrologyLayer::generate(&graph, &elevation, &climate, &HydrologyConfig::default())?;
-    climate.update(&graph, &elevation, &hydrology, &climate_config)?;
-    Ok(World {
-        graph,
-        tectonics,
-        elevation,
-        climate,
-        hydrology,
-    })
-}
-
 /// Color of `value` along a piecewise linear ramp of `(value, rgb)` stops.
 fn ramp(stops: &[(f32, [f32; 3])], value: f32) -> [u8; 3] {
     let v = value.clamp(stops[0].0, stops[stops.len() - 1].0);
@@ -218,7 +189,7 @@ const LAKE: [u8; 3] = [50, 100, 220];
 const RIVER: [u8; 3] = [30, 180, 255];
 
 /// Per-cell color of `layer`.
-fn colors(world: &World, layer: &str) -> Vec<[u8; 3]> {
+fn colors(world: &GeneratedWorld, layer: &str) -> Vec<[u8; 3]> {
     let graph = &world.graph;
     let ocean = world.elevation.cell_is_ocean();
     let n = graph.cell_count() as usize;
