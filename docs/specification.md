@@ -145,7 +145,8 @@ impl PlanetBuilder {
     pub fn new(tessellation: Tessellation, seed: u64) -> Self;
     pub fn with_config(mut self, config: WorldgenConfig) -> Self;
     /// Overrides the number of Lloyd relaxation iterations
-    /// (default: 0 for regular grids, 1 for jittered, 3 for free Voronoi).
+    /// (default: 0 for regular grids, 1 for jittered, 2 for `VoronoiSphere`,
+    /// 3 for the flat Voronoi ones).
     pub fn with_lloyd_relaxation(mut self, iterations: u32) -> Self;
     /// Validates the parameters and the mesh invariants: out-of-range values and degenerate
     /// meshes return an error instead of a broken world.

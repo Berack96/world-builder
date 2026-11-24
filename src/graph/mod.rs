@@ -185,8 +185,8 @@ impl TryFrom<WorldGraphData> for WorldGraph {
 
 impl WorldGraph {
     /// Builds the graph of `tessellation`; `lloyd_iterations` overrides the default number of
-    /// Lloyd relaxation iterations (0 for regular grids, 1 for jittered ones, 3 for Voronoi
-    /// ones), each one a pass over every cell; `QuadSphere` and `PlanarSquare` are never relaxed.
+    /// Lloyd relaxation iterations (0 for regular grids, 1 for jittered ones, 2 for
+    /// `VoronoiSphere`, 3 for the flat Voronoi ones), each one a pass over every cell; `QuadSphere` and `PlanarSquare` are never relaxed.
     ///
     /// Above [`DEFAULT_JITTER`] triangles can flip, more likely the more cells there are, and
     /// the build then fails with [`WorldgenError::DegenerateMesh`] for some seeds.
@@ -265,7 +265,7 @@ impl WorldGraph {
             Tessellation::VoronoiSphere { max_cells } => {
                 check_voronoi_cells(max_cells)?;
                 let (points, triangles) =
-                    voronoi::sphere(max_cells, seed, lloyd_iterations.unwrap_or(3))?;
+                    voronoi::sphere(max_cells, seed, lloyd_iterations.unwrap_or(2))?;
                 return Self::from_sphere(tessellation, dual::voronoi(points, &triangles)?);
             }
             Tessellation::PlanarHex {
