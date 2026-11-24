@@ -5,7 +5,7 @@ use glam::{DVec2, DVec3};
 use rand_core::{Rng, SeedableRng};
 use rand_pcg::Pcg64;
 
-use crate::WorldgenError;
+use crate::{WorldgenError, par};
 
 /// Cells, polygons and edges of a flat grid.
 pub(super) struct Flat {
@@ -177,12 +177,10 @@ pub(super) fn hex(
 
 /// One Lloyd iteration: each non-border point moved to the centroid of its polygon.
 pub(super) fn relaxed(flat: &Flat) -> Vec<DVec2> {
-    (0..flat.points.len())
-        .map(|i| match flat.boundary[i] {
-            true => flat.points[i],
-            false => wrap(area_and_centroid(flat, i).1, flat.period),
-        })
-        .collect()
+    par::map(flat.points.len(), |i| match flat.boundary[i] {
+        true => flat.points[i],
+        false => wrap(area_and_centroid(flat, i).1, flat.period),
+    })
 }
 
 /// Grid of `columns x rows` rectangles covering `[-a, a] x [-1, 1]`, 4-connected.
@@ -262,31 +260,15 @@ pub(super) fn dual(
     period: DVec2,
 ) -> Result<Flat, WorldgenError> {
     let local = |from: DVec2, to: DVec2| from + wrap(to - from, period);
-    let mut corners: Vec<DVec2> = triangles
-        .iter()
-        .map(|t| {
-            let a = points[t[0] as usize];
-            let b = local(a, points[t[1] as usize]) - a;
-            let c = local(a, points[t[2] as usize]) - a;
-            let (b2, c2) = (b.length_squared(), c.length_squared());
-            let center =
-                DVec2::new(c.y * b2 - b.y * c2, b.x * c2 - c.x * b2) / (2.0 * b.perp_dot(c));
-            wrap(a + center, period)
-        })
-        .collect();
-
-    // Triangle on the left of each half-edge, looked up by binary search.
-    let mut left: Vec<((u32, u32), u32)> = triangles
-        .iter()
-        .enumerate()
-        .flat_map(|(t, tri)| (0..3).map(move |k| ((tri[k], tri[(k + 1) % 3]), t as u32)))
-        .collect();
-    left.sort_unstable();
-    let left_of = |a: u32, b: u32| {
-        left.binary_search_by_key(&(a, b), |&(edge, _)| edge)
-            .ok()
-            .map(|i| left[i].1)
-    };
+    let mut corners = par::map(triangles.len(), |t| {
+        let t = triangles[t];
+        let a = points[t[0] as usize];
+        let b = local(a, points[t[1] as usize]) - a;
+        let c = local(a, points[t[2] as usize]) - a;
+        let (b2, c2) = (b.length_squared(), c.length_squared());
+        let center = DVec2::new(c.y * b2 - b.y * c2, b.x * c2 - c.x * b2) / (2.0 * b.perp_dot(c));
+        wrap(a + center, period)
+    });
 
     let mut polygons = vec![Vec::with_capacity(6); points.len()];
     for (t, triangle) in triangles.iter().enumerate() {
@@ -296,51 +278,79 @@ pub(super) fn dual(
     }
     // Midpoints of the border edges leaving and entering each border point.
     let mut border = vec![[u32::MAX; 2]; points.len()];
-    let mut edges = Vec::with_capacity(left.len() / 2 + 1);
-    for &((a, b), t) in &left {
-        let (pa, center) = (points[a as usize], corners[t as usize]);
-        if let Some(opposite) = left_of(b, a) {
-            if a < b {
-                // Delaunay: the far vertex of the opposite triangle lies outside the circumcircle.
-                let far = triangles[opposite as usize]
-                    .into_iter()
-                    .find(|&v| v != a && v != b)
-                    .ok_or(WorldgenError::DegenerateMesh("a triangle repeats a vertex"))?;
-                let radius = wrap(pa - center, period).length_squared();
-                if wrap(points[far as usize] - center, period).length_squared()
-                    < radius * (1.0 - 1e-12)
-                {
+    let mut edges = Vec::with_capacity(3 * triangles.len() / 2 + 1);
+    // The half-edges of each point come from the triangles around it, before any midpoint
+    // joins its polygon: `a -> b` is on the left of the triangle where `b` follows `a`, and
+    // `b -> a` of the one where `b` precedes it.
+    let (mut fan, mut out) = (Vec::new(), Vec::new());
+    for a in 0..points.len() as u32 {
+        fan.clear();
+        fan.extend(
+            polygons[a as usize]
+                .iter()
+                .take_while(|&&t| (t as usize) < triangles.len()),
+        );
+        let around = |t: u32, step: usize| {
+            let triangle = triangles[t as usize];
+            let k = triangle.iter().position(|&v| v == a).unwrap_or(0);
+            triangle[(k + step) % 3]
+        };
+        out.clear();
+        out.extend(fan.iter().map(|&t| (around(t, 1), t)));
+        out.sort_unstable();
+        for &(b, t) in &out {
+            let (pa, center) = (points[a as usize], corners[t as usize]);
+            if let Some(opposite) = fan.iter().copied().find(|&o| around(o, 2) == b) {
+                if a < b {
+                    // Delaunay: the far vertex of the opposite triangle lies outside the
+                    // circumcircle.
+                    let far = triangles[opposite as usize]
+                        .into_iter()
+                        .find(|&v| v != a && v != b)
+                        .ok_or(WorldgenError::DegenerateMesh("a triangle repeats a vertex"))?;
+                    let radius = wrap(pa - center, period).length_squared();
+                    if wrap(points[far as usize] - center, period).length_squared()
+                        < radius * (1.0 - 1e-12)
+                    {
+                        return Err(WorldgenError::DegenerateMesh(
+                            "the triangulation is not Delaunay",
+                        ));
+                    }
+                    edges.push([a, b, t, opposite]);
+                }
+            } else {
+                let pb = local(pa, points[b as usize]);
+                if (pb - pa).perp_dot(local(pa, center) - pa) <= 0.0 {
                     return Err(WorldgenError::DegenerateMesh(
-                        "the triangulation is not Delaunay",
+                        "a border triangle has its circumcenter outside the grid",
                     ));
                 }
-                edges.push([a, b, t, opposite]);
+                let midpoint = corners.len() as u32;
+                corners.push(wrap((pa + pb) * 0.5, period));
+                edges.push([a, b, t, midpoint]);
+                border[a as usize][0] = midpoint;
+                border[b as usize][1] = midpoint;
+                polygons[a as usize].push(midpoint);
+                polygons[b as usize].push(midpoint);
             }
-        } else {
-            let pb = local(pa, points[b as usize]);
-            if (pb - pa).perp_dot(local(pa, center) - pa) <= 0.0 {
-                return Err(WorldgenError::DegenerateMesh(
-                    "a border triangle has its circumcenter outside the grid",
-                ));
-            }
-            let midpoint = corners.len() as u32;
-            corners.push(wrap((pa + pb) * 0.5, period));
-            edges.push([a, b, t, midpoint]);
-            border[a as usize][0] = midpoint;
-            border[b as usize][1] = midpoint;
-            polygons[a as usize].push(midpoint);
-            polygons[b as usize].push(midpoint);
         }
     }
 
+    par::for_each_mut(&mut polygons, |i, polygon| {
+        let p = points[i];
+        let angle = |c: u32| {
+            let d = wrap(corners[c as usize] - p, period);
+            libm::atan2(d.y, d.x)
+        };
+        // Each angle computed once, not at every comparison.
+        let mut keyed: Vec<(f64, u32)> = polygon.iter().map(|&c| (angle(c), c)).collect();
+        keyed.sort_unstable_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+        polygon.clear();
+        polygon.extend(keyed.iter().map(|&(_, c)| c));
+    });
     for (i, polygon) in polygons.iter_mut().enumerate() {
         let p = points[i];
         let offset = |c: u32| wrap(corners[c as usize] - p, period);
-        let angle = |c: u32| {
-            let d = offset(c);
-            libm::atan2(d.y, d.x)
-        };
-        polygon.sort_by(|&a, &b| angle(a).total_cmp(&angle(b)).then(a.cmp(&b)));
         let [out, into] = border[i];
         if let Some(start) = polygon.iter().position(|&c| c == out) {
             // The fan of triangles runs from the leaving border edge to the entering one.
@@ -399,11 +409,18 @@ pub(super) fn z_order(mut flat: Flat) -> Flat {
         v = (v | (v << 2)) & 0x3333_3333;
         (v | (v << 1)) & 0x5555_5555
     };
-    let mut order: Vec<u32> = (0..flat.points.len() as u32).collect();
-    order.sort_by_key(|&i| {
-        let q = (flat.points[i as usize] - min) / extent;
-        (spread(q.x) | (spread(q.y) << 1), i)
-    });
+    // Code and index packed in one unique key: an unstable sort gives the same order.
+    let mut keys: Vec<u64> = flat
+        .points
+        .iter()
+        .enumerate()
+        .map(|(i, &p)| {
+            let q = (p - min) / extent;
+            u64::from(spread(q.x) | (spread(q.y) << 1)) << 32 | i as u64
+        })
+        .collect();
+    keys.sort_unstable();
+    let order: Vec<u32> = keys.into_iter().map(|key| key as u32).collect();
     let mut new_index = vec![0u32; order.len()];
     for (new, &old) in order.iter().enumerate() {
         new_index[old as usize] = new as u32;

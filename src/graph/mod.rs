@@ -14,7 +14,7 @@ use bergraph::{Graph, GraphBuilder, VertexId};
 use glam::{DVec2, DVec3, Vec3};
 use serde::{Deserialize, Serialize};
 
-use crate::WorldgenError;
+use crate::{WorldgenError, par};
 
 /// Dense identifier of a cell (node of the dual graph).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -422,16 +422,24 @@ impl WorldGraph {
         let mut edge_shared_length = vec![0.0; half_edges];
         let mut edge_direction = vec![Vec3::ZERO; half_edges];
         let csr = topology.edges();
-        for (&[a, b, x, y], &id) in mesh_edges.iter().zip(&ids) {
+        // Computed per edge on its own, then written to both half-edges in order.
+        let direction = |from: DVec3, to: DVec3| {
+            let chord = to - from;
+            (chord - from * from.dot(chord)).normalize().as_vec3()
+        };
+        let metrics = par::map(mesh_edges.len(), |k| {
+            let [a, b, x, y] = mesh_edges[k];
             let (p, q) = (points[a as usize], points[b as usize]);
             let distance = dual::arc(p, q) as f32;
             let side = dual::arc(centers[x as usize], centers[y as usize]) as f32;
+            (distance, side, direction(p, q), direction(q, p))
+        });
+        for (&(distance, side, forward, backward), &id) in metrics.iter().zip(&ids) {
             let twin = csr.twin(id).expect("the graph is undirected");
-            for (e, from, to) in [(id.id(), p, q), (twin.id(), q, p)] {
-                let chord = to - from;
+            for (e, direction) in [(id.id(), forward), (twin.id(), backward)] {
                 edge_distance[e] = distance;
                 edge_shared_length[e] = side;
-                edge_direction[e] = (chord - from * from.dot(chord)).normalize().as_vec3();
+                edge_direction[e] = direction;
             }
         }
 
@@ -441,27 +449,36 @@ impl WorldGraph {
         let mut cell_polygon_offsets = Vec::with_capacity(points.len() + 1);
         let mut cell_polygon_vertices = Vec::with_capacity(half_edges);
         cell_polygon_offsets.push(0);
-        for (&p, polygon) in points.iter().zip(&polygons) {
+        // Computed per cell on its own; the first non-convex cell in order is the error.
+        let cells = par::map(points.len(), |i| {
+            let (p, polygon) = (points[i], &polygons[i]);
             let n = polygon.len();
             let convex = (0..n).all(|k| {
                 let corner = |j: usize| centers[polygon[(k + j) % n] as usize];
-                dual::triangle_area(corner(0), corner(1), corner(2)) > 0.0
-                    && dual::triangle_area(p, corner(0), corner(1)) > 0.0
+                dual::is_counterclockwise(corner(0), corner(1), corner(2))
+                    && dual::is_counterclockwise(p, corner(0), corner(1))
             });
             if !convex {
-                return Err(WorldgenError::DegenerateMesh(
-                    "a cell polygon is not convex",
-                ));
+                return None;
             }
-            cell_area.push(dual::area_and_centroid(p, polygon, &centers).0 as f32);
+            let area = dual::area_and_centroid(p, polygon, &centers).0 as f32;
             let east = DVec3::Y.cross(p);
             let east = if east.length_squared() < 1e-12 {
                 DVec3::X
             } else {
                 east.normalize()
             };
-            cell_tangent_east.push(east.as_vec3());
-            cell_tangent_north.push(p.cross(east).as_vec3());
+            Some((area, east.as_vec3(), p.cross(east).as_vec3()))
+        });
+        for (cell, polygon) in cells.into_iter().zip(&polygons) {
+            let Some((area, east, north)) = cell else {
+                return Err(WorldgenError::DegenerateMesh(
+                    "a cell polygon is not convex",
+                ));
+            };
+            cell_area.push(area);
+            cell_tangent_east.push(east);
+            cell_tangent_north.push(north);
             cell_polygon_vertices.extend_from_slice(polygon);
             cell_polygon_offsets.push(cell_polygon_vertices.len() as u32);
         }

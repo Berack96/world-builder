@@ -5,7 +5,7 @@ use noise::{Fbm, OpenSimplex};
 
 use super::{ClimateConfig, Transport};
 use crate::sample::NoiseDomain;
-use crate::{WorldGraph, WorldgenError};
+use crate::{WorldGraph, WorldgenError, par};
 
 /// Sea-level temperature of each cell from its latitude plus fractal noise, in °C.
 pub(super) fn sea_level(
@@ -17,15 +17,11 @@ pub(super) fn sea_level(
     let range = config.temperature_equator - config.temperature_pole;
     let noise = Fbm::<OpenSimplex>::new(noise_seed);
     let domain = NoiseDomain::new(graph);
-    latitude
-        .iter()
-        .zip(graph.cell_position())
-        .map(|(&l, &p)| {
-            let detail = domain.get(&noise, p, 1.0) as f32;
-            config.temperature_pole
-                + range * (libm::cosf(l).clamp(0.0, 1.0) + config.temperature_noise * detail)
-        })
-        .collect()
+    par::map(latitude.len(), |i| {
+        let detail = domain.get(&noise, graph.cell_position()[i], 1.0) as f32;
+        config.temperature_pole
+            + range * (libm::cosf(latitude[i]).clamp(0.0, 1.0) + config.temperature_noise * detail)
+    })
 }
 
 /// Temperature of each cell, in °C, and the share of marine air over it, in `[0, 1]`.
@@ -42,7 +38,7 @@ pub(super) fn temperatures(
     // Temperature is carried, not accumulated: each cell mixes the water or air flowing in
     // with the local value, whatever the divergence of the flow.
     let mixing = 1.0 / config.current_mixing_distance;
-    let water = current.advect(graph, |i, inflow, incoming, _| {
+    let water = current.advect(vec![0.0; areas.len()], |i, inflow, incoming, _| {
         if !is_ocean[i] {
             return sea_level[i];
         }
@@ -53,7 +49,7 @@ pub(super) fn temperatures(
     // Share of marine air over each cell and the sea temperature it carries.
     let decay = 1.0 / config.rain_distance;
     let marine_air = |source: &dyn Fn(usize) -> f32| {
-        wind.advect(graph, |i, inflow, incoming, _| {
+        wind.advect(vec![0.0; areas.len()], |i, inflow, incoming, _| {
             if is_ocean[i] {
                 source(i)
             } else {

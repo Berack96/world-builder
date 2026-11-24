@@ -153,7 +153,8 @@ fn poisson(half: DVec2, period: DVec2, radius: f64, seed: u64) -> (Vec<DVec2>, V
             .as_ivec2()
             .clamp(IVec2::ZERO, cells - 1)
     };
-    let mut grid = vec![u32::MAX; (cells.x * cells.y) as usize];
+    // The point in each cell, infinitely far when there is none.
+    let mut grid = vec![DVec2::INFINITY; (cells.x * cells.y) as usize];
     let mut rng = Pcg64::seed_from_u64(seed);
 
     // Grid offsets that can hold a point closer than `radius`, nearest first.
@@ -162,36 +163,34 @@ fn poisson(half: DVec2, period: DVec2, radius: f64, seed: u64) -> (Vec<DVec2>, V
         .filter(|o| ((o.abs() - 1).max(IVec2::ZERO).as_dvec2() * size).length() < radius)
         .collect();
     offsets.sort_by_key(|o| (o.length_squared(), o.y, o.x));
-    let far_enough = |points: &[DVec2], grid: &[u32], p: DVec2| {
+    let far_enough = |grid: &[DVec2], p: DVec2| {
         let c = cell_of(p);
         offsets.iter().all(|&o| {
             let mut n = c + o;
             for (n, cells, open) in [(&mut n.x, cells.x, open.x), (&mut n.y, cells.y, open.y)] {
-                if open > 0.0 && !(0..cells).contains(n) {
-                    return true;
-                }
-                *n = n.rem_euclid(cells);
-            }
-            let q = grid[(n.y * cells.x + n.x) as usize];
-            q == u32::MAX || {
-                let mut d = points[q as usize] - p;
-                // Minimum image on the periodic axes.
-                for (d, half, period) in
-                    [(&mut d.x, half.x, period.x), (&mut d.y, half.y, period.y)]
-                {
-                    if period > 0.0 && d.abs() > half {
-                        *d -= period * d.signum();
+                if !(0..cells).contains(n) {
+                    if open > 0.0 {
+                        return true;
                     }
+                    // Offsets reach less than one period, so one wrap is enough.
+                    *n += if *n < 0 { cells } else { -cells };
                 }
-                d.length_squared() >= radius * radius
             }
+            let mut d = grid[(n.y * cells.x + n.x) as usize] - p;
+            // Minimum image on the periodic axes.
+            for (d, half, period) in [(&mut d.x, half.x, period.x), (&mut d.y, half.y, period.y)] {
+                if period > 0.0 && d.abs() > half {
+                    *d -= period * d.signum();
+                }
+            }
+            d.length_squared() >= radius * radius
         })
     };
 
     if inner.x > 0.0 && inner.y > 0.0 {
         let first = (DVec2::new(unit(&mut rng), unit(&mut rng)) * 2.0 - 1.0) * inner;
         let c = cell_of(first);
-        grid[(c.y * cells.x + c.x) as usize] = points.len() as u32;
+        grid[(c.y * cells.x + c.x) as usize] = first;
         points.push(first);
     }
     // Each inner point, in insertion order, throws its candidates once.
@@ -208,9 +207,9 @@ fn poisson(half: DVec2, period: DVec2, radius: f64, seed: u64) -> (Vec<DVec2>, V
                 }
             };
             let candidate = flat::wrap(center + offset, period);
-            if inside(candidate) && far_enough(&points, &grid, candidate) {
+            if inside(candidate) && far_enough(&grid, candidate) {
                 let c = cell_of(candidate);
-                grid[(c.y * cells.x + c.x) as usize] = points.len() as u32;
+                grid[(c.y * cells.x + c.x) as usize] = candidate;
                 points.push(candidate);
             }
         }

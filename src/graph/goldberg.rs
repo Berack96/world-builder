@@ -6,6 +6,7 @@ use rand_core::{Rng, SeedableRng};
 use rand_pcg::Pcg64;
 
 use super::{dual, icosphere};
+use crate::par;
 
 /// Generators and counterclockwise triangles of a `GoldbergSphere` with frequency `frequency`.
 pub(super) fn generate(
@@ -36,22 +37,24 @@ pub(super) fn generate(
 /// Moves every point in its tangent plane by a uniform random offset in a disc of radius
 /// `jitter` times the mean edge length, then back onto the sphere.
 fn jitter_points(points: &mut [DVec3], triangles: &[[u32; 3]], jitter: f64, seed: u64) {
-    let total: f64 = triangles
-        .iter()
-        .flat_map(|t| (0..3).map(move |k| (t[k], t[(k + 1) % 3])))
-        .map(|(a, b)| dual::arc(points[a as usize], points[b as usize]))
-        .sum();
+    let arcs = par::map(3 * triangles.len(), |k| {
+        let t = triangles[k / 3];
+        dual::arc(points[t[k % 3] as usize], points[t[(k + 1) % 3] as usize])
+    });
+    let total: f64 = arcs.iter().sum();
     let radius = jitter * total / (3 * triangles.len()) as f64;
 
+    // The random draws stay sequential, in point order.
     let mut rng = Pcg64::seed_from_u64(seed);
     let mut unit = || (rng.next_u64() >> 11) as f64 * (1.0 / (1u64 << 53) as f64);
-    for point in points.iter_mut() {
-        let angle = core::f64::consts::TAU * unit();
-        let distance = radius * libm::sqrt(unit());
+    let draws: Vec<(f64, f64)> = points.iter().map(|_| (unit(), unit())).collect();
+    par::for_each_mut(points, |i, point| {
+        let angle = core::f64::consts::TAU * draws[i].0;
+        let distance = radius * libm::sqrt(draws[i].1);
         let (tangent, bitangent) = dual::tangent_frame(*point);
         let offset = libm::cos(angle) * tangent + libm::sin(angle) * bitangent;
         *point = (*point + distance * offset).normalize();
-    }
+    });
 }
 
 /// Rotation taking the unit vector `from` onto `+Y`, applied to `v` (Rodrigues, no trigonometry).
@@ -88,10 +91,15 @@ pub(super) fn z_order_permutation(points: &[DVec3]) -> Vec<u32> {
         v = (v | (v << 4)) & 0x030c_30c3;
         (v | (v << 2)) & 0x0924_9249
     };
-    let mut order: Vec<u32> = (0..points.len() as u32).collect();
-    order.sort_by_key(|&i| {
-        let p = points[i as usize];
-        (spread(p.x) | (spread(p.y) << 1) | (spread(p.z) << 2), i)
-    });
-    order
+    // Code and index packed in one unique key: an unstable sort gives the same order.
+    let mut keys: Vec<u64> = points
+        .iter()
+        .enumerate()
+        .map(|(i, p)| {
+            let code = spread(p.x) | (spread(p.y) << 1) | (spread(p.z) << 2);
+            u64::from(code) << 32 | i as u64
+        })
+        .collect();
+    keys.sort_unstable();
+    keys.into_iter().map(|key| key as u32).collect()
 }

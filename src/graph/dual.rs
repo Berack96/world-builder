@@ -3,7 +3,7 @@
 
 use glam::DVec3;
 
-use crate::WorldgenError;
+use crate::{WorldgenError, par};
 
 /// Cells, polygons and edges of a spherical mesh.
 pub(super) struct Mesh {
@@ -20,18 +20,6 @@ pub(super) fn voronoi(points: Vec<DVec3>, triangles: &[[u32; 3]]) -> Result<Mesh
     let corners = circumcenters(&points, triangles);
     let polygons = polygons(&points, triangles, &corners);
 
-    // Triangle on the left of each half-edge, looked up by binary search.
-    let mut left: Vec<((u32, u32), u32)> = triangles
-        .iter()
-        .enumerate()
-        .flat_map(|(t, tri)| (0..3).map(move |k| ((tri[k], tri[(k + 1) % 3]), t as u32)))
-        .collect();
-    left.sort_unstable();
-    let left_of = |a: u32, b: u32| {
-        left.binary_search_by_key(&(a, b), |&(edge, _)| edge)
-            .map(|i| left[i].1)
-            .map_err(|_| WorldgenError::DegenerateMesh("an edge borders one triangle only"))
-    };
     // Delaunay: the far vertex of the opposite triangle lies outside the circumcircle of `t`.
     let delaunay = |t: u32, opposite: u32, a: u32, b: u32| {
         let far = triangles[opposite as usize]
@@ -42,15 +30,35 @@ pub(super) fn voronoi(points: Vec<DVec3>, triangles: &[[u32; 3]]) -> Result<Mesh
         center.dot(points[far as usize]) <= center.dot(points[a as usize]) + 1e-12
     };
 
-    let mut edges = Vec::with_capacity(left.len() / 2);
-    for &((a, b), t) in left.iter().filter(|((a, b), _)| a < b) {
-        let opposite = left_of(b, a)?;
-        if !(delaunay(t, opposite, a, b) && delaunay(opposite, t, b, a)) {
-            return Err(WorldgenError::DegenerateMesh(
-                "the triangulation is not Delaunay",
-            ));
+    // The half-edges of each point come from the triangles around it: `a -> b` is on the left
+    // of the triangle where `b` follows `a`, and `b -> a` of the one where `b` precedes it.
+    let mut edges = Vec::with_capacity(3 * triangles.len() / 2);
+    let mut out: Vec<(u32, u32)> = Vec::new();
+    for (a, fan) in polygons.iter().enumerate() {
+        let a = a as u32;
+        let around = |t: u32, step: usize| {
+            let triangle = triangles[t as usize];
+            let k = triangle.iter().position(|&v| v == a).unwrap_or(0);
+            triangle[(k + step) % 3]
+        };
+        out.clear();
+        out.extend(
+            fan.iter()
+                .map(|&t| (around(t, 1), t))
+                .filter(|&(b, _)| a < b),
+        );
+        out.sort_unstable();
+        for &(b, t) in &out {
+            let opposite = fan.iter().copied().find(|&o| around(o, 2) == b).ok_or(
+                WorldgenError::DegenerateMesh("an edge borders one triangle only"),
+            )?;
+            if !(delaunay(t, opposite, a, b) && delaunay(opposite, t, b, a)) {
+                return Err(WorldgenError::DegenerateMesh(
+                    "the triangulation is not Delaunay",
+                ));
+            }
+            edges.push([a, b, t, opposite]);
         }
-        edges.push([a, b, t, opposite]);
     }
     Ok(Mesh {
         points,
@@ -72,15 +80,24 @@ pub(super) fn triangle_area(a: DVec3, b: DVec3, c: DVec3) -> f64 {
     2.0 * libm::atan2(det, 1.0 + a.dot(b) + b.dot(c) + c.dot(a))
 }
 
+/// Whether [`triangle_area`] is positive, read from the sign of the determinant: away from 0
+/// the angle has its sign, and close to it the angle itself decides, as it may round to 0.
+pub(super) fn is_counterclockwise(a: DVec3, b: DVec3, c: DVec3) -> bool {
+    let det = a.dot(b.cross(c));
+    if det.abs() > 1e-200 {
+        det > 0.0
+    } else {
+        triangle_area(a, b, c) > 0.0
+    }
+}
+
 /// Spherical circumcenter of each counterclockwise triangle.
 pub(super) fn circumcenters(points: &[DVec3], triangles: &[[u32; 3]]) -> Vec<DVec3> {
-    triangles
-        .iter()
-        .map(|&[a, b, c]| {
-            let (a, b, c) = (points[a as usize], points[b as usize], points[c as usize]);
-            (b - a).cross(c - a).normalize()
-        })
-        .collect()
+    par::map(triangles.len(), |t| {
+        let [a, b, c] = triangles[t];
+        let (a, b, c) = (points[a as usize], points[b as usize], points[c as usize]);
+        (b - a).cross(c - a).normalize()
+    })
 }
 
 /// Orthonormal basis of the plane tangent to the unit vector `n`, right-handed with `n`.
@@ -103,14 +120,19 @@ pub(super) fn polygons(
             polygons[vertex as usize].push(t as u32);
         }
     }
-    for (point, polygon) in points.iter().zip(&mut polygons) {
-        let (tangent, bitangent) = tangent_frame(*point);
+    par::for_each_mut(&mut polygons, |i, polygon| {
+        let point = points[i];
+        let (tangent, bitangent) = tangent_frame(point);
         let angle = |t: u32| {
-            let v = centers[t as usize] - *point;
+            let v = centers[t as usize] - point;
             libm::atan2(v.dot(bitangent), v.dot(tangent))
         };
-        polygon.sort_by(|&a, &b| angle(a).total_cmp(&angle(b)).then(a.cmp(&b)));
-    }
+        // Each angle computed once, not at every comparison.
+        let mut keyed: Vec<(f64, u32)> = polygon.iter().map(|&t| (angle(t), t)).collect();
+        keyed.sort_unstable_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+        polygon.clear();
+        polygon.extend(keyed.iter().map(|&(_, t)| t));
+    });
     polygons
 }
 
@@ -118,9 +140,9 @@ pub(super) fn polygons(
 pub(super) fn relax(points: &mut [DVec3], triangles: &[[u32; 3]]) {
     let centers = circumcenters(points, triangles);
     let polygons = polygons(points, triangles, &centers);
-    for (point, polygon) in points.iter_mut().zip(&polygons) {
-        *point = area_and_centroid(*point, polygon, &centers).1;
-    }
+    par::for_each_mut(points, |i, point| {
+        *point = area_and_centroid(*point, &polygons[i], &centers).1;
+    });
 }
 
 /// Area and area-weighted centroid (projected on the sphere) of the polygon of `point`.

@@ -266,6 +266,7 @@ impl ClimateLayer {
             is_ocean,
             &cell_wind,
             &air,
+            None,
         )?;
         Ok(Self {
             cell_insolation,
@@ -329,6 +330,7 @@ impl ClimateLayer {
             &is_water,
             &self.cell_wind,
             &Transport::new(graph, &self.cell_wind),
+            Some(&self.cell_humidity),
         )?;
         self.cell_temperature = temperature;
         self.cell_humidity = moisture.humidity;
@@ -384,14 +386,16 @@ impl ClimateLayer {
 /// Upwind finite volume transport by a velocity field: the flux from `i` to `j` is
 /// `l_ij * max(0, v_i · û_ij)`. Built once per field, it serves every quantity the field carries.
 pub(super) struct Transport {
-    flux: Vec<f32>,
-    /// Flux entering each cell through each of its half-edges.
-    influx: Vec<f32>,
     incoming: Vec<f32>,
     outflow: Vec<f32>,
-    /// Cells in upwind order, and the position of each cell in it.
+    /// Cells in upwind order.
     order: Vec<usize>,
-    rank: Vec<u32>,
+    /// By rank: the neighbors sending flux into the cell, with that flux, in neighbor order.
+    sources: Vec<(u32, f32)>,
+    source_offsets: Vec<u32>,
+    /// By rank: the ranks of the neighbors the cell sends flux to.
+    targets: Vec<u32>,
+    target_offsets: Vec<u32>,
 }
 
 impl Transport {
@@ -422,19 +426,39 @@ impl Transport {
         for (r, &i) in order.iter().enumerate() {
             rank[i] = r as u32;
         }
+        // Zero fluxes add nothing to the inflow, so they are left out.
+        let (mut sources, mut targets) = (Vec::new(), Vec::new());
+        let mut source_offsets = Vec::with_capacity(cell_count + 1);
+        let mut target_offsets = Vec::with_capacity(cell_count + 1);
+        source_offsets.push(0);
+        target_offsets.push(0);
+        for &i in &order {
+            for (edge, j) in graph.neighbors(CellId(i as u32)) {
+                if influx[edge.id()] != 0.0 {
+                    sources.push((j.0, influx[edge.id()]));
+                }
+                if flux[edge.id()] > 0.0 {
+                    targets.push(rank[j.0 as usize]);
+                }
+            }
+            source_offsets.push(sources.len() as u32);
+            target_offsets.push(targets.len() as u32);
+        }
         Self {
-            flux,
-            influx,
             incoming,
             outflow,
             order,
-            rank,
+            sources,
+            source_offsets,
+            targets,
+            target_offsets,
         }
     }
 
-    /// Steady state of a carried field. `update(i, inflow, incoming, outgoing)` returns the value
-    /// of cell `i` from the carried inflow `sum_j q_j F_ji` and the total fluxes in and out of it;
-    /// it must include a positive sink for the sweeps to converge.
+    /// Steady state of a carried field, sweeping from the guess `value`. `update(i, inflow,
+    /// incoming, outgoing)` returns the value of cell `i` from the carried inflow `sum_j q_j F_ji`
+    /// and the total fluxes in and out of it; it must include a positive sink for the sweeps to
+    /// converge.
     ///
     /// # Errors
     ///
@@ -442,50 +466,56 @@ impl Transport {
     /// [`MAX_SWEEPS`] times the cell count updates.
     pub(super) fn advect(
         &self,
-        graph: &WorldGraph,
+        mut value: Vec<f32>,
         mut update: impl FnMut(usize, f32, f32, f32) -> f32,
     ) -> Result<Vec<f32>, WorldgenError> {
         // Gauss-Seidel sweeps in upwind order over the active cells only: a cell is recomputed
         // after an upstream cell changed, in this sweep if it comes later, in the next otherwise.
         // The slow modes (winds and currents looping around the planet) involve few cells.
+        // The active ranks are bit sets, so a sweep skips 64 idle cells at once.
         let cell_count = self.order.len();
-        let mut active = vec![true; cell_count];
-        let mut next_active = vec![false; cell_count];
-        let mut value = vec![0.0f32; cell_count];
+        let words = cell_count.div_ceil(64);
+        let mut active = vec![u64::MAX; words];
+        if !cell_count.is_multiple_of(64) {
+            active[words - 1] = (1 << (cell_count % 64)) - 1;
+        }
+        let mut next_active = vec![0u64; words];
         // Value each cell last propagated downstream: steps below the tolerance add up there
         // until they exceed it, so no downstream cell keeps a value more than one step stale.
-        let mut sent = vec![0.0f32; cell_count];
+        let mut sent = value.clone();
         let mut budget = MAX_SWEEPS * cell_count as u64;
         let mut pending = cell_count;
         while pending > 0 {
             pending = 0;
-            for r in 0..cell_count {
-                if !active[r] {
-                    continue;
-                }
-                active[r] = false;
-                if budget == 0 {
-                    return Err(WorldgenError::NotConverged("climate advection"));
-                }
-                budget -= 1;
-                let i = self.order[r];
-                let mut inflow = 0.0;
-                for (edge, j) in graph.neighbors(CellId(i as u32)) {
-                    inflow += value[j.0 as usize] * self.influx[edge.id()];
-                }
-                let next = update(i, inflow, self.incoming[i], self.outflow[i]);
-                value[i] = next;
-                if (next - sent[i]).abs() <= 1e-5 * (1.0 + next.abs()) {
-                    continue;
-                }
-                sent[i] = next;
-                for (edge, j) in graph.neighbors(CellId(i as u32)) {
-                    let rj = self.rank[j.0 as usize] as usize;
-                    if self.flux[edge.id()] > 0.0 {
-                        if rj > r {
-                            active[rj] = true;
-                        } else if !next_active[rj] {
-                            next_active[rj] = true;
+            for w in 0..words {
+                while active[w] != 0 {
+                    let r = w * 64 + active[w].trailing_zeros() as usize;
+                    active[w] &= active[w] - 1;
+                    if budget == 0 {
+                        return Err(WorldgenError::NotConverged("climate advection"));
+                    }
+                    budget -= 1;
+                    let i = self.order[r];
+                    let mut inflow = 0.0;
+                    let sources =
+                        self.source_offsets[r] as usize..self.source_offsets[r + 1] as usize;
+                    for &(j, flux) in &self.sources[sources] {
+                        inflow += value[j as usize] * flux;
+                    }
+                    let next = update(i, inflow, self.incoming[i], self.outflow[i]);
+                    value[i] = next;
+                    if (next - sent[i]).abs() <= 1e-5 * (1.0 + next.abs()) {
+                        continue;
+                    }
+                    sent[i] = next;
+                    let targets =
+                        self.target_offsets[r] as usize..self.target_offsets[r + 1] as usize;
+                    for &rj in &self.targets[targets] {
+                        let (word, bit) = (rj as usize / 64, 1u64 << (rj % 64));
+                        if rj as usize > r {
+                            active[word] |= bit;
+                        } else if next_active[word] & bit == 0 {
+                            next_active[word] |= bit;
                             pending += 1;
                         }
                     }
@@ -520,7 +550,9 @@ fn upwind_order(graph: &WorldGraph, flux: &[f32]) -> Vec<usize> {
     let mut ready: Vec<usize> = (0..cell_count).filter(|&i| pending[i] == 0).collect();
     let mut done = vec![false; cell_count];
     let mut order = Vec::with_capacity(cell_count);
-    // Cells with some upstream neighbor done, by fewest upstream neighbors left, then by id.
+    // Cells with some upstream neighbor done, by fewest upstream neighbors left, then by id,
+    // packed in one key.
+    let key = |left: u32, j: usize| Reverse(u64::from(left) << 32 | j as u64);
     let mut frontier = BinaryHeap::new();
     let mut next = 0;
     loop {
@@ -537,12 +569,13 @@ fn upwind_order(graph: &WorldGraph, flux: &[f32]) -> Vec<usize> {
                     if pending[j] == 0 {
                         ready.push(j);
                     } else {
-                        frontier.push(Reverse((pending[j], j)));
+                        frontier.push(key(pending[j], j));
                     }
                 }
             }
         }
-        while let Some(Reverse((left, j))) = frontier.pop() {
+        while let Some(Reverse(packed)) = frontier.pop() {
+            let (left, j) = ((packed >> 32) as u32, packed as u32 as usize);
             if !done[j] && left == pending[j] {
                 ready.push(j);
                 break;
@@ -590,16 +623,22 @@ mod tests {
         let mut sorted = transport.order.clone();
         sorted.sort_unstable();
         assert!(sorted.iter().enumerate().all(|(r, &i)| r == i));
-        assert!((0..n).all(|i| transport.order[transport.rank[i] as usize] == i));
+        let mut rank = vec![0; n];
+        for (r, &i) in transport.order.iter().enumerate() {
+            rank[i] = r;
+        }
 
-        let active = transport.advect(&graph, update).unwrap();
+        let active = transport.advect(vec![0.0; n], update).unwrap();
         let mut plain = vec![0.0f32; n];
         for _ in 0..100_000 {
             let mut step = 0.0f32;
             for i in 0..n {
                 let mut inflow = 0.0;
-                for (edge, j) in graph.neighbors(CellId(i as u32)) {
-                    inflow += plain[j.0 as usize] * transport.influx[edge.id()];
+                let r = rank[i];
+                let sources =
+                    transport.source_offsets[r] as usize..transport.source_offsets[r + 1] as usize;
+                for &(j, flux) in &transport.sources[sources] {
+                    inflow += plain[j as usize] * flux;
                 }
                 let next = update(i, inflow, transport.incoming[i], transport.outflow[i]);
                 step = step.max((next - plain[i]).abs());

@@ -257,12 +257,21 @@ impl BiomeLayer {
 
 /// Sweeps the cells in order, each taking the biome of more than half of its neighbors when
 /// that biome fits its surface, until a sweep changes nothing. Every change adds agreeing
-/// neighbor pairs, so the sweeps end, and the result is stable under the same rule.
+/// neighbor pairs, so the sweeps end, and the result is stable under the same rule. Only the
+/// neighbors of a changed cell can change next: they are revisited later in the same sweep, or
+/// in the next one if they come before it.
 fn smooth(graph: &WorldGraph, cell_biome: &mut [u16], surface: &[Surface], biomes: &[Biome]) {
+    let n = cell_biome.len();
+    let mut active = vec![true; n];
+    let mut next_active = vec![false; n];
     let mut counts: Vec<(u16, u32)> = Vec::new();
     loop {
         let mut changed = false;
-        for i in 0..cell_biome.len() {
+        for i in 0..n {
+            if !active[i] {
+                continue;
+            }
+            active[i] = false;
             counts.clear();
             let mut degree = 0;
             for (_, j) in graph.neighbors(CellId(i as u32)) {
@@ -281,10 +290,19 @@ fn smooth(graph: &WorldGraph, cell_biome: &mut [u16], surface: &[Surface], biome
             if let Some(&(b, _)) = majority {
                 cell_biome[i] = b;
                 changed = true;
+                for (_, j) in graph.neighbors(CellId(i as u32)) {
+                    let j = j.0 as usize;
+                    if j > i {
+                        active[j] = true;
+                    } else {
+                        next_active[j] = true;
+                    }
+                }
             }
         }
         if !changed {
             return;
         }
+        std::mem::swap(&mut active, &mut next_active);
     }
 }

@@ -9,7 +9,7 @@ use rand_core::{Rng, SeedableRng};
 use rand_pcg::Pcg64;
 
 use super::ElevationConfig;
-use crate::{CellId, WorldGraph};
+use crate::{CellId, WorldGraph, par};
 
 /// Uplift per iteration as a fraction of the original height. Only its ratio to the erosion
 /// coefficient (1) shapes the steady state, which only gives the drainage network.
@@ -78,21 +78,22 @@ pub(super) fn erode(
             }
         } else {
             // Every land cell now lies above its receiver, so its lowest neighbor is lower too.
-            for (i, slot) in receiver.iter_mut().enumerate() {
+            let heights = &*elevation;
+            par::for_each_mut(&mut receiver, |i, slot| {
                 *slot = (NONE, 0.0);
-                if elevation[i] <= 0.0 {
-                    continue;
+                if heights[i] <= 0.0 {
+                    return;
                 }
                 let (edge, j) = graph
                     .neighbors(CellId(i as u32))
                     .min_by(|a, b| {
-                        elevation[a.1.0 as usize]
-                            .total_cmp(&elevation[b.1.0 as usize])
+                        heights[a.1.0 as usize]
+                            .total_cmp(&heights[b.1.0 as usize])
                             .then(a.1.0.cmp(&b.1.0))
                     })
                     .expect("cells have neighbors");
                 *slot = (j.0, edges[edge.id()]);
-            }
+            });
             receivers_first(&receiver, &mut donors, &mut stack, &mut order);
         }
         drained = areas

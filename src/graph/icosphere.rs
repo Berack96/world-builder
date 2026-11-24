@@ -96,6 +96,8 @@ pub(super) fn build(frequency: u32) -> Icosphere {
         // grid[r][col]: r steps from `a`, `col` of them towards `c` and `r - col` towards `b`.
         let mut grid: Vec<Vec<u32>> = Vec::with_capacity(f + 1);
         for r in 0..=f {
+            let t = r as f64 / f as f64;
+            let (left, right) = (slerp(pa, pb, t), slerp(pa, pc, t));
             let row = (0..=r)
                 .map(|col| match (r, col) {
                     (0, _) => a,
@@ -105,9 +107,6 @@ pub(super) fn build(frequency: u32) -> Icosphere {
                     (r, col) if col == r => edge_point(a, c, r),
                     (r, col) if r == f => edge_point(b, c, col),
                     (r, col) => {
-                        let t = r as f64 / f as f64;
-                        let left = slerp(pa, pb, t);
-                        let right = slerp(pa, pc, t);
                         points.push(slerp(left, right, col as f64 / r as f64));
                         (points.len() - 1) as u32
                     }

@@ -6,7 +6,7 @@ use noise::{Fbm, MultiFractal, OpenSimplex};
 use super::ElevationConfig;
 use crate::placement::distance_from;
 use crate::sample::NoiseDomain;
-use crate::{CellId, TectonicsLayer, WorldGraph, quantile};
+use crate::{CellId, TectonicsLayer, WorldGraph, par, quantile};
 
 fn smoothstep(edge0: f32, edge1: f32, x: f32) -> f32 {
     if edge1 <= edge0 {
@@ -33,18 +33,13 @@ pub(super) fn raw(
         .set_lacunarity(f64::from(config.noise_lacunarity));
     let shelf = config.shelf_width;
     let domain = NoiseDomain::new(graph);
-    let mut raw: Vec<f32> = graph
-        .cell_position()
-        .iter()
-        .zip(tectonics.cell_continentality())
-        .zip(tectonics.cell_uplift())
-        .map(|((&p, &continentality), &uplift)| {
-            let base = config.continental_freeboard * smoothstep(-shelf, shelf, continentality);
-            let detail = domain.get(&noise, p, 1.0) as f32;
-            let weight = config.noise_weight / (1.0 + config.tectonic_dominance * uplift.abs());
-            base + uplift + weight * detail
-        })
-        .collect();
+    let (continentality, uplift) = (tectonics.cell_continentality(), tectonics.cell_uplift());
+    let mut raw = par::map(continentality.len(), |i| {
+        let base = config.continental_freeboard * smoothstep(-shelf, shelf, continentality[i]);
+        let detail = domain.get(&noise, graph.cell_position()[i], 1.0) as f32;
+        let weight = config.noise_weight / (1.0 + config.tectonic_dominance * uplift[i].abs());
+        base + uplift[i] + weight * detail
+    });
     let sea = quantile::area_quantile(&raw, graph.cell_area(), config.ocean_ratio);
     for (value, range) in raw
         .iter_mut()
@@ -109,17 +104,16 @@ fn active_margin_ranges(
 /// Moves each cell towards the mean of its neighbors, weighted by `l_ij / d_ij` (the finite
 /// volume weight of the shared side).
 pub(super) fn relax(graph: &WorldGraph, raw: &mut [f32], config: &ElevationConfig) {
-    let mut next = raw.to_vec();
     for _ in 0..config.relaxation_passes {
-        for (i, value) in next.iter_mut().enumerate() {
+        let next = par::map(raw.len(), |i| {
             let (mut sum, mut weights) = (0.0f32, 0.0f32);
             for (edge, j) in graph.neighbors(CellId(i as u32)) {
                 let w = graph.edge_shared_length()[edge.id()] / graph.edge_distance()[edge.id()];
                 sum += w * raw[j.0 as usize];
                 weights += w;
             }
-            *value = raw[i] + config.relaxation_strength * (sum / weights - raw[i]);
-        }
+            raw[i] + config.relaxation_strength * (sum / weights - raw[i])
+        });
         raw.copy_from_slice(&next);
     }
 }
@@ -141,10 +135,11 @@ pub(super) fn add_extreme_detail(
     let noise = OpenSimplex::new(noise_seed);
     let frequency = f64::from(config.detail_noise_frequency);
     let domain = NoiseDomain::new(graph);
-    for (value, &p) in raw.iter_mut().zip(graph.cell_position()) {
+    par::for_each_mut(raw, |i, value| {
         if *value < mountain && *value > floor {
-            continue;
+            return;
         }
+        let p = graph.cell_position()[i];
         *value += config.detail_noise_weight * domain.get(&noise, p, frequency) as f32;
-    }
+    });
 }
