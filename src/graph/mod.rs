@@ -416,8 +416,9 @@ impl WorldGraph {
                 name: "max_cells",
                 reason: "too many cells",
             })?;
+        drop(edges);
 
-        let half_edges = 2 * edges.len();
+        let half_edges = 2 * mesh_edges.len();
         let mut edge_distance = vec![0.0; half_edges];
         let mut edge_shared_length = vec![0.0; half_edges];
         let mut edge_direction = vec![Vec3::ZERO; half_edges];
@@ -427,19 +428,22 @@ impl WorldGraph {
             let chord = to - from;
             (chord - from * from.dot(chord)).normalize().as_vec3()
         };
-        let metrics = par::map(mesh_edges.len(), |k| {
-            let [a, b, x, y] = mesh_edges[k];
-            let (p, q) = (points[a as usize], points[b as usize]);
-            let distance = dual::arc(p, q) as f32;
-            let side = dual::arc(centers[x as usize], centers[y as usize]) as f32;
-            (distance, side, direction(p, q), direction(q, p))
-        });
-        for (&(distance, side, forward, backward), &id) in metrics.iter().zip(&ids) {
-            let twin = csr.twin(id).expect("the graph is undirected");
-            for (e, direction) in [(id.id(), forward), (twin.id(), backward)] {
-                edge_distance[e] = distance;
-                edge_shared_length[e] = side;
-                edge_direction[e] = direction;
+        // In chunks, so the metrics are never all held twice.
+        for (chunk, ids) in mesh_edges.chunks(1 << 16).zip(ids.chunks(1 << 16)) {
+            let metrics = par::map(chunk.len(), |k| {
+                let [a, b, x, y] = chunk[k];
+                let (p, q) = (points[a as usize], points[b as usize]);
+                let distance = dual::arc(p, q) as f32;
+                let side = dual::arc(centers[x as usize], centers[y as usize]) as f32;
+                (distance, side, direction(p, q), direction(q, p))
+            });
+            for (&(distance, side, forward, backward), &id) in metrics.iter().zip(ids) {
+                let twin = csr.twin(id).expect("the graph is undirected");
+                for (e, direction) in [(id.id(), forward), (twin.id(), backward)] {
+                    edge_distance[e] = distance;
+                    edge_shared_length[e] = side;
+                    edge_direction[e] = direction;
+                }
             }
         }
 
@@ -534,9 +538,10 @@ impl WorldGraph {
                 name: "max_cells",
                 reason: "too many cells",
             })?;
+        drop(edges);
         let offset = |from: DVec2, to: DVec2| flat::wrap(to - from, mesh.period);
 
-        let half_edges = 2 * edges.len();
+        let half_edges = 2 * mesh.edges.len();
         let mut edge_distance = vec![0.0; half_edges];
         let mut edge_shared_length = vec![0.0; half_edges];
         let mut edge_direction = vec![Vec3::ZERO; half_edges];
@@ -548,17 +553,20 @@ impl WorldGraph {
             let direction = (delta.x * du + delta.y * dv).normalize().as_vec3();
             (delta.length() as f32, direction)
         };
-        let metrics = par::map(mesh.edges.len(), |k| {
-            let [a, b, x, y] = mesh.edges[k].map(|v| v as usize);
-            let side = offset(mesh.corners[x], mesh.corners[y]).length() as f32;
-            (side, from(a, b), from(b, a))
-        });
-        for (&(side, forward, backward), &id) in metrics.iter().zip(&ids) {
-            let twin = csr.twin(id).expect("the graph is undirected");
-            for (e, (distance, direction)) in [(id.id(), forward), (twin.id(), backward)] {
-                edge_distance[e] = distance;
-                edge_shared_length[e] = side;
-                edge_direction[e] = direction;
+        // In chunks, so the metrics are never all held twice.
+        for (chunk, ids) in mesh.edges.chunks(1 << 16).zip(ids.chunks(1 << 16)) {
+            let metrics = par::map(chunk.len(), |k| {
+                let [a, b, x, y] = chunk[k].map(|v| v as usize);
+                let side = offset(mesh.corners[x], mesh.corners[y]).length() as f32;
+                (side, from(a, b), from(b, a))
+            });
+            for (&(side, forward, backward), &id) in metrics.iter().zip(ids) {
+                let twin = csr.twin(id).expect("the graph is undirected");
+                for (e, (distance, direction)) in [(id.id(), forward), (twin.id(), backward)] {
+                    edge_distance[e] = distance;
+                    edge_shared_length[e] = side;
+                    edge_direction[e] = direction;
+                }
             }
         }
 
