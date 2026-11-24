@@ -187,6 +187,17 @@ impl ClimateLayer {
         config: &ClimateConfig,
         seed: u64,
     ) -> Result<Self, WorldgenError> {
+        Self::generate_with_air(graph, elevation, config, seed).map(|(climate, _)| climate)
+    }
+
+    /// [`Self::generate`], also returning the air transport, which [`Self::update_with_air`]
+    /// reuses.
+    pub(crate) fn generate_with_air(
+        graph: &WorldGraph,
+        elevation: &ElevationLayer,
+        config: &ClimateConfig,
+        seed: u64,
+    ) -> Result<(Self, Transport), WorldgenError> {
         config.validate()?;
         if elevation.cell_elevation().len() != graph.cell_count() as usize {
             return Err(WorldgenError::InvalidParameter {
@@ -267,7 +278,7 @@ impl ClimateLayer {
             &air,
             None,
         )?;
-        Ok(Self {
+        let climate = Self {
             cell_insolation,
             cell_seasonal_range,
             cell_wind,
@@ -276,7 +287,8 @@ impl ClimateLayer {
             cell_humidity: moisture.humidity,
             cell_precipitation: moisture.precipitation,
             cell_evaporation: moisture.evaporation,
-        })
+        };
+        Ok((climate, air))
     }
 
     /// Updates the climate after `hydrology` reshaped the terrain of `elevation`: the lapse
@@ -295,6 +307,19 @@ impl ClimateLayer {
         elevation: &ElevationLayer,
         hydrology: &HydrologyLayer,
         config: &ClimateConfig,
+    ) -> Result<(), WorldgenError> {
+        self.update_with_air(graph, elevation, hydrology, config, None)
+    }
+
+    /// [`Self::update`] with the air transport [`Self::generate_with_air`] returned, or a new
+    /// one when `None`.
+    pub(crate) fn update_with_air(
+        &mut self,
+        graph: &WorldGraph,
+        elevation: &ElevationLayer,
+        hydrology: &HydrologyLayer,
+        config: &ClimateConfig,
+        air: Option<&Transport>,
     ) -> Result<(), WorldgenError> {
         config.validate()?;
         let n = graph.cell_count() as usize;
@@ -321,6 +346,14 @@ impl ClimateLayer {
         let is_water: Vec<bool> = (0..n)
             .map(|i| is_ocean[i] || hydrology.cell_lake()[i].is_some())
             .collect();
+        let built;
+        let air = match air {
+            Some(air) => air,
+            None => {
+                built = Transport::new(graph, &self.cell_wind);
+                &built
+            }
+        };
         let moisture = humidity::moisture(
             graph,
             config,
@@ -328,7 +361,7 @@ impl ClimateLayer {
             &surface,
             &is_water,
             &self.cell_wind,
-            &Transport::new(graph, &self.cell_wind),
+            air,
             Some(&self.cell_humidity),
         )?;
         self.cell_temperature = temperature;
@@ -384,7 +417,7 @@ impl ClimateLayer {
 
 /// Upwind finite volume transport by a velocity field: the flux from `i` to `j` is
 /// `l_ij * max(0, v_i · û_ij)`. Built once per field, it serves every quantity the field carries.
-pub(super) struct Transport {
+pub(crate) struct Transport {
     incoming: Vec<f32>,
     outflow: Vec<f32>,
     /// Cells in upwind order.
