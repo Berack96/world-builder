@@ -236,7 +236,12 @@ impl ClimateLayer {
         progress.step(BuildStep::Climate(ClimateStep::ThermalWinds));
         let thermal = config.thermal_wind_strength > 0.0 && range != 0.0;
         let (first_air, water) = par::join(
-            || thermal.then(|| Transport::new(graph, &prevailing)),
+            || {
+                thermal.then(|| Transport {
+                    tolerance: 1e-3,
+                    ..Transport::new(graph, &prevailing)
+                })
+            },
             || Transport::new(graph, &cell_current),
         );
         let water = temperature::water_temperatures(graph, config, &sea_level, is_ocean, &water)?;
@@ -436,6 +441,8 @@ pub(crate) struct Transport {
     /// By rank: the ranks of the neighbors the cell sends flux to.
     targets: Vec<u32>,
     target_offsets: Vec<u32>,
+    /// Relative change below which a cell does not wake its downwind neighbors.
+    tolerance: f32,
 }
 
 impl Transport {
@@ -495,6 +502,7 @@ impl Transport {
             source_offsets,
             targets,
             target_offsets,
+            tolerance: 1e-5,
         }
     }
 
@@ -547,7 +555,7 @@ impl Transport {
                     }
                     let next = update(i, inflow, self.incoming[i], self.outflow[i]);
                     value[i] = next;
-                    if (next - sent[i]).abs() <= 1e-5 * (1.0 + next.abs()) {
+                    if (next - sent[i]).abs() <= self.tolerance * (1.0 + next.abs()) {
                         continue;
                     }
                     sent[i] = next;
