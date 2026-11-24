@@ -18,8 +18,8 @@ pub(super) fn sphere(
     lloyd_iterations: u32,
 ) -> Result<(Vec<DVec3>, Vec<[u32; 3]>), WorldgenError> {
     let golden_angle = core::f64::consts::PI * (3.0 - libm::sqrt(5.0));
-    // A quarter of the mean spacing keeps the perturbed points apart.
-    let radius = 0.25 * libm::sqrt(4.0 * core::f64::consts::PI / count as f64);
+    // A fifth of the mean spacing keeps the perturbed points apart.
+    let radius = 0.2 * libm::sqrt(4.0 * core::f64::consts::PI / count as f64);
     let mut rng = Pcg64::seed_from_u64(seed);
     let mut points: Vec<DVec3> = (0..count)
         .map(|k| {
@@ -389,7 +389,12 @@ fn stratified(
     let mut rng = Pcg64::seed_from_u64(seed);
     for y in 0..cells.y as u32 {
         for x in 0..cells.x as u32 {
-            let cell = DVec2::new(f64::from(x) + unit(&mut rng), f64::from(y) + unit(&mut rng));
+            // Points kept in the middle 60% of their cell: one Lloyd step then evens them out.
+            let j = |u: f64| 0.5 + 0.6 * (u - 0.5);
+            let cell = DVec2::new(
+                f64::from(x) + j(unit(&mut rng)),
+                f64::from(y) + j(unit(&mut rng)),
+            );
             points.push(-inner + cell * size);
         }
     }
