@@ -106,7 +106,7 @@ impl Default for ElevationConfig {
 }
 
 impl ElevationConfig {
-    fn validate(&self) -> Result<(), WorldgenError> {
+    pub(crate) fn validate(&self) -> Result<(), WorldgenError> {
         let invalid = |name, reason| Err(WorldgenError::InvalidParameter { name, reason });
         if !(self.ocean_ratio > 0.0 && self.ocean_ratio < 1.0) {
             return invalid("ocean_ratio", "must be in (0, 1)");

@@ -60,7 +60,7 @@ impl Default for HydrologyConfig {
 }
 
 impl HydrologyConfig {
-    fn validate(&self) -> Result<(), WorldgenError> {
+    pub(crate) fn validate(&self) -> Result<(), WorldgenError> {
         let invalid = |name, reason| Err(WorldgenError::InvalidParameter { name, reason });
         let elevations = [
             (

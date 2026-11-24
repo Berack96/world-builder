@@ -2,6 +2,7 @@
 //! topologies, independent of any rendering or game engine.
 
 mod biome;
+mod builder;
 mod climate;
 mod config;
 mod elevation;
@@ -16,6 +17,7 @@ mod seed;
 mod tectonics;
 
 pub use biome::{Biome, BiomeConfig, BiomeLayer, Surface};
+pub use builder::{GeneratedWorld, PlanetBuilder};
 pub use climate::{ClimateConfig, ClimateLayer};
 pub use config::WorldgenConfig;
 pub use elevation::{ElevationConfig, ElevationLayer};
