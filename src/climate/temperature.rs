@@ -1,7 +1,7 @@
 //! Temperature: latitude and noise at sea level, sea surface carried by the currents, coasts
 //! moderated by the marine air the wind brings inland, lapse rate on land.
 
-use noise::{Fbm, OpenSimplex};
+use noise::{Fbm, MultiFractal, OpenSimplex};
 
 use super::{ClimateConfig, Transport};
 use crate::sample::NoiseDomain;
@@ -15,7 +15,8 @@ pub(super) fn sea_level(
     noise_seed: u32,
 ) -> Vec<f32> {
     let range = config.temperature_equator - config.temperature_pole;
-    let noise = Fbm::<OpenSimplex>::new(noise_seed);
+    // Octaves past the fourth add hundredths of a degree.
+    let noise = Fbm::<OpenSimplex>::new(noise_seed).set_octaves(4);
     let domain = NoiseDomain::new(graph);
     par::map(latitude.len(), |i| {
         let detail = domain.get(&noise, graph.cell_position()[i], 1.0) as f32;
