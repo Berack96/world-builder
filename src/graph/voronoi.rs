@@ -289,12 +289,44 @@ pub(super) fn flat(
         }
         if step < lloyd_iterations {
             let triangles = &mesh.as_ref().expect("built above").triangles;
-            points = flat::relax(&points, &boundary, triangles, period);
+            let relaxed = flat::relax(&points, &boundary, triangles, period);
+            points = shorten_inverting_moves(&points, relaxed, triangles, period);
         }
     }
     let mut triangles = mesh.expect("built above").triangles;
     sort_triangles(&mut triangles);
     flat::dual(points, boundary, &triangles, period)
+}
+
+/// `relaxed` with the corners of the triangles it would turn clockwise moved half as far from
+/// `points`, repeatedly: a first Lloyd step from scattered points turns a few triangles over,
+/// which Lawson flips cannot repair, and triangulating again costs as much as the first time.
+fn shorten_inverting_moves(
+    points: &[DVec2],
+    mut relaxed: Vec<DVec2>,
+    triangles: &[[u32; 3]],
+    period: DVec2,
+) -> Vec<DVec2> {
+    for _ in 0..8 {
+        let offset =
+            |from: u32, to: u32| flat::wrap(relaxed[to as usize] - relaxed[from as usize], period);
+        let mut inverted: Vec<u32> = triangles
+            .iter()
+            .filter(|&&[a, b, c]| offset(a, b).perp_dot(offset(a, c)) <= 0.0)
+            .flatten()
+            .copied()
+            .collect();
+        if inverted.is_empty() {
+            break;
+        }
+        inverted.sort_unstable();
+        inverted.dedup();
+        for v in inverted {
+            let (from, to) = (points[v as usize], relaxed[v as usize]);
+            relaxed[v as usize] = flat::wrap(from + 0.5 * flat::wrap(to - from, period), period);
+        }
+    }
+    relaxed
 }
 
 /// About `count` points, one uniform in each cell of a grid over the domain, and points on the
