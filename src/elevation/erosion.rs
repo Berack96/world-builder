@@ -59,7 +59,19 @@ pub(super) fn erode(
     let mut receiver = vec![(NONE, 0.0f32); n];
     let mut order: Vec<u32> = Vec::with_capacity(n);
     let mut donors = vec![0u32; n + 1];
-    let mut stack = Vec::new();
+    let (mut list, mut next, mut stack) = (Vec::new(), Vec::new(), Vec::new());
+    // Land stays above 0 and only land has receivers, so only coastal sea can be a root.
+    let land: Vec<u32> = (0..n as u32)
+        .filter(|&i| elevation[i as usize] > 0.0)
+        .collect();
+    let coast: Vec<u32> = (0..n as u32)
+        .filter(|&i| {
+            elevation[i as usize] <= 0.0
+                && graph
+                    .neighbors(CellId(i))
+                    .any(|(_, j)| elevation[j.0 as usize] > 0.0)
+        })
+        .collect();
     // Area of each cell in mean cell areas: what it drains on its own.
     let cell_units: Vec<f32> = areas
         .iter()
@@ -98,22 +110,22 @@ pub(super) fn erode(
         } else {
             // Every land cell now lies above its receiver, so its lowest neighbor is lower too.
             let heights = &*elevation;
-            par::for_each_mut(&mut receiver, |i, slot| {
-                *slot = (NONE, 0.0);
-                if heights[i] <= 0.0 {
-                    return;
-                }
+            let lowest = par::map(land.len(), |k| {
                 let (edge, j) = graph
-                    .neighbors(CellId(i as u32))
+                    .neighbors(CellId(land[k]))
                     .min_by(|a, b| {
                         heights[a.1.0 as usize]
                             .total_cmp(&heights[b.1.0 as usize])
                             .then(a.1.0.cmp(&b.1.0))
                     })
                     .expect("cells have neighbors");
-                *slot = (j.0, edges[edge.id()]);
+                (j.0, edges[edge.id()])
             });
-            receivers_first(&receiver, &mut donors, &mut stack, &mut order);
+            for (&i, found) in land.iter().zip(lowest) {
+                receiver[i as usize] = found;
+            }
+            let buffers = (&mut donors[..], &mut list, &mut next, &mut stack);
+            receivers_first(&receiver, &land, &coast, buffers, &mut order);
         }
         drained.clone_from(&cell_units);
         for &i in order.iter().rev() {
@@ -231,16 +243,19 @@ fn edge_to(graph: &WorldGraph, i: usize, j: usize) -> f32 {
 }
 
 /// Cells of the receiver forest, each after its receiver: depth-first from the roots over the
-/// donors, gathered by counting sort.
+/// donors, gathered by counting sort. Only `land` cells have receivers, and only `coast` cells
+/// can be roots with donors.
 fn receivers_first(
     receiver: &[(u32, f32)],
-    donors: &mut [u32],
-    stack: &mut Vec<u32>,
+    land: &[u32],
+    coast: &[u32],
+    (donors, list, next, stack): (&mut [u32], &mut Vec<u32>, &mut Vec<u32>, &mut Vec<u32>),
     order: &mut Vec<u32>,
 ) {
     let n = receiver.len();
     donors.fill(0);
-    for &(j, _) in receiver {
+    for &i in land {
+        let j = receiver[i as usize].0;
         if j != NONE {
             donors[j as usize + 1] += 1;
         }
@@ -248,18 +263,20 @@ fn receivers_first(
     for k in 0..n {
         donors[k + 1] += donors[k];
     }
-    let mut list = vec![0u32; donors[n] as usize];
-    let mut next = donors[..n].to_vec();
-    for (i, &(j, _)) in receiver.iter().enumerate() {
+    list.resize(donors[n] as usize, 0);
+    next.clear();
+    next.extend_from_slice(&donors[..n]);
+    for &i in land {
+        let j = receiver[i as usize].0;
         if j != NONE {
-            list[next[j as usize] as usize] = i as u32;
+            list[next[j as usize] as usize] = i;
             next[j as usize] += 1;
         }
     }
     order.clear();
     stack.clear();
     // Roots without donors (the open sea) would only add idle cells to the order.
-    stack.extend((0..n as u32).filter(|&i| {
+    stack.extend(coast.iter().copied().filter(|&i| {
         receiver[i as usize].0 == NONE && donors[i as usize] < donors[i as usize + 1]
     }));
     while let Some(c) = stack.pop() {
