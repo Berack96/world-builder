@@ -4,8 +4,8 @@
 use serde::Serialize;
 use world_builder::{
     BiomeConfig, BiomeLayer, ClimateConfig, ClimateLayer, DEFAULT_JITTER, ElevationConfig,
-    ElevationLayer, HydrologyConfig, HydrologyLayer, TectonicsConfig, TectonicsLayer, Tessellation,
-    WorldGraph,
+    ElevationLayer, HydrologyConfig, HydrologyLayer, RegionConfig, RegionLayer, TectonicsConfig,
+    TectonicsLayer, Tessellation, WorldGraph,
 };
 
 /// FNV-1a of the JSON of `value`: JSON writes each float as its shortest exact decimal.
@@ -16,8 +16,9 @@ fn hash(value: &impl Serialize) -> u64 {
     })
 }
 
-/// Hashes of the graph, tectonics, elevation, climate, hydrology, updated climate and biomes.
-fn hashes(tessellation: Tessellation) -> [u64; 7] {
+/// Hashes of the graph, tectonics, elevation, climate, hydrology, updated climate, biomes and
+/// regions.
+fn hashes(tessellation: Tessellation) -> [u64; 8] {
     let seed = 1;
     let graph = WorldGraph::new(tessellation, seed, None).unwrap();
     let tectonics = TectonicsLayer::generate(&graph, &TectonicsConfig::default(), seed).unwrap();
@@ -40,6 +41,14 @@ fn hashes(tessellation: Tessellation) -> [u64; 7] {
         &BiomeConfig::default(),
     )
     .unwrap();
+    let regions = RegionLayer::generate(
+        &graph,
+        &elevation,
+        &hydrology,
+        &biomes,
+        &RegionConfig::default(),
+    )
+    .unwrap();
     [
         hash(&graph),
         hash(&tectonics),
@@ -48,6 +57,7 @@ fn hashes(tessellation: Tessellation) -> [u64; 7] {
         hash(&hydrology),
         hash(&climate),
         hash(&biomes),
+        hash(&regions),
     ]
 }
 
@@ -93,7 +103,7 @@ fn every_topology_matches_its_golden_hashes() {
             overshoot,
         },
     ];
-    let golden: [[u64; 7]; 10] = [
+    let golden: [[u64; 8]; 10] = [
         [
             0x6816f627df263201,
             0x403543c8e8db91a7,
@@ -102,15 +112,17 @@ fn every_topology_matches_its_golden_hashes() {
             0xb985eae835914fda,
             0xdc1c605bf063c6b6,
             0x8b500b69d5fe5434,
+            0xe816bcdd37bf3841,
         ],
         [
             0x14bc21af75011adf,
             0x80a8d23d7509fa54,
             0x7638641c909fff4f,
             0x722a1c31cfdfa04e,
-            0xba298b2df856fb1a,
-            0xe12fb808fff27bd2,
-            0x9f1663ab437aa94e,
+            0x75b2fcc6995fae93,
+            0xcfab05af48884a6d,
+            0xd3689d6d87829aee,
+            0xaa5e0f421a292268,
         ],
         [
             0x2519ecc4d0ab63aa,
@@ -120,6 +132,7 @@ fn every_topology_matches_its_golden_hashes() {
             0x98993afc98a523f2,
             0x08fd6daf9a3a5a32,
             0x97daa904e7ed0777,
+            0x7ce67ace23cde278,
         ],
         [
             0x41953086963e1e29,
@@ -129,33 +142,37 @@ fn every_topology_matches_its_golden_hashes() {
             0x8940746da976a31b,
             0xee940f9c91ba9018,
             0x16360f93719f6f90,
+            0xb9e8ea1067602dc9,
         ],
         [
             0x7732a91cdcb142f3,
             0x20a032e5a2dbb138,
-            0x16a51c754e0e9ee8,
-            0x24e82f226a93724b,
-            0x4a0b0b8c467fdf36,
-            0xefd0a6657f34dd08,
-            0x094e78e349c95e08,
+            0x092999e3f47c6c20,
+            0xacb70c6fca8f5b84,
+            0x68c882191469fc94,
+            0x580fc64efe9b6520,
+            0x961fd6b645de7bf6,
+            0x3fea7cc3bb4e4a90,
         ],
         [
             0x7f83cb259441d620,
             0xae7f198a192a2c52,
-            0xd02642b3797ad6a4,
-            0xbb930c55724d9398,
-            0x34f4ea097a0c0d59,
-            0x0af556bbe79758c6,
-            0xd2cf54c9bd15570d,
+            0x0e318a2f75280b48,
+            0xaf7f1c05a95475f4,
+            0x15d9efee92588be4,
+            0xc6e4af9673297f1f,
+            0x0f6c431f3d64af5c,
+            0xfe60d2cefbb5d2ba,
         ],
         [
             0x4a16bd95fa247dc9,
             0x04bc3ace4ec07ca3,
             0x18eedba5e0e6eefe,
             0x80f6943171704f8e,
-            0x0743ea2e992f5ff7,
-            0xdb77468dd654cc7c,
-            0x696261a2628ab06a,
+            0x0cb230a3532c6ec6,
+            0xfc290d7f93072d72,
+            0x070c0c443e3a7acc,
+            0x87f35ce6ebb941bf,
         ],
         [
             0x9ff7b5c26525774b,
@@ -165,15 +182,17 @@ fn every_topology_matches_its_golden_hashes() {
             0xf57cb0fef1b3634d,
             0x38dbfd3823a5397b,
             0x4e0ed2bd033b7174,
+            0x29272647f2842748,
         ],
         [
             0xee29b2cc953c063e,
             0x14103f41824fd832,
-            0x40e374e2699671bd,
-            0xe6b74c0183381157,
-            0x52b36b3aa44a6f25,
-            0x57aaed91f428bc9b,
-            0x4e91ccad880a355e,
+            0xb743cd8024cf59a7,
+            0xa18bd71699dc8fc8,
+            0x2c4e704957d8a9db,
+            0x4fa0524dfc93af08,
+            0x659c84fb717543de,
+            0xd8626f10a71db7de,
         ],
         [
             0x20ae8eb528b672f4,
@@ -183,6 +202,7 @@ fn every_topology_matches_its_golden_hashes() {
             0x1d06ba4036c88c1d,
             0xdb28918145654ac2,
             0xf5719e7908e81b14,
+            0x40d44e938500462b,
         ],
     ];
     for (tessellation, golden) in cases.into_iter().zip(golden) {
@@ -190,7 +210,7 @@ fn every_topology_matches_its_golden_hashes() {
         assert_eq!(
             actual.map(|h| format!("{h:#018x}")),
             golden.map(|h| format!("{h:#018x}")),
-            "{tessellation:?}: graph, tectonics, elevation, climate, hydrology, updated climate, biomes"
+            "{tessellation:?}: graph, tectonics, elevation, climate, hydrology, updated climate, biomes, regions"
         );
     }
 }
