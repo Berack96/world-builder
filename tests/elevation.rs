@@ -43,7 +43,8 @@ fn elevation_is_normalized_around_sea_level() {
 
 #[test]
 fn ocean_is_submerged_and_reaches_oceanic_crust() {
-    let (graph, tectonics, elevation) = world(2, &ElevationConfig::default());
+    let every_sea = with(|c: &mut ElevationConfig| c.min_ocean_fraction = 0.0);
+    let (graph, tectonics, elevation) = world(2, &every_sea);
     let e = elevation.cell_elevation();
     let ocean = elevation.cell_is_ocean();
     for i in 0..graph.cell_count() as usize {
@@ -60,6 +61,73 @@ fn ocean_is_submerged_and_reaches_oceanic_crust() {
             }
         }
     }
+}
+
+#[test]
+fn small_enclosed_seas_are_not_ocean() {
+    let every_sea = with(|c: &mut ElevationConfig| c.min_ocean_fraction = 0.0);
+    let config = ElevationConfig::default();
+    let mut dropped = 0;
+    for seed in 1..=6 {
+        let (graph, _, all) = world(seed, &every_sea);
+        let (_, _, elevation) = world(seed, &config);
+        let ocean = elevation.cell_is_ocean();
+        let areas = graph.cell_area();
+        let mut seen = vec![false; ocean.len()];
+        let mut seas = Vec::new();
+        for start in (0..ocean.len()).filter(|&i| ocean[i]) {
+            if seen[start] {
+                continue;
+            }
+            seen[start] = true;
+            let (mut stack, mut area) = (vec![start], 0.0);
+            while let Some(c) = stack.pop() {
+                area += areas[c];
+                for (_, j) in graph.neighbors(CellId(c as u32)) {
+                    let j = j.0 as usize;
+                    if ocean[j] && !seen[j] {
+                        seen[j] = true;
+                        stack.push(j);
+                    }
+                }
+            }
+            seas.push(area);
+        }
+        let total: f32 = seas.iter().sum();
+        assert!(seas.iter().all(|&a| a >= config.min_ocean_fraction * total));
+        let before = all.cell_is_ocean();
+        assert!((0..ocean.len()).all(|i| !ocean[i] || before[i]));
+        dropped += (0..ocean.len()).filter(|&i| before[i] && !ocean[i]).count();
+    }
+    assert!(dropped > 0);
+}
+
+#[test]
+fn seas_reaching_the_edge_of_a_plane_stay_ocean() {
+    let tessellation = Tessellation::PlanarHex {
+        max_cells: 5000,
+        aspect_ratio: 2.0,
+        jitter: DEFAULT_JITTER,
+    };
+    let every_sea = with(|c: &mut ElevationConfig| c.min_ocean_fraction = 0.0);
+    let mut edge_cells = 0;
+    for seed in 1..=6 {
+        let graph = WorldGraph::new(tessellation, seed, None).unwrap();
+        let tectonics =
+            TectonicsLayer::generate(&graph, &TectonicsConfig::default(), seed).unwrap();
+        let all = ElevationLayer::generate(&graph, &tectonics, &every_sea, seed).unwrap();
+        let ocean = ElevationLayer::generate(&graph, &tectonics, &ElevationConfig::default(), seed)
+            .unwrap();
+        let (all, ocean) = (all.cell_is_ocean(), ocean.cell_is_ocean());
+        for i in (0..all.len()).filter(|&i| all[i] && graph.cell_is_boundary()[i]) {
+            assert!(
+                ocean[i],
+                "seed {seed}: sea cell {i} on the edge left out of the ocean"
+            );
+            edge_cells += 1;
+        }
+    }
+    assert!(edge_cells > 0);
 }
 
 #[test]
@@ -148,6 +216,7 @@ fn invalid_config_is_rejected() {
         with(|c: &mut ElevationConfig| c.active_margin_threshold = 1.5),
         with(|c: &mut ElevationConfig| c.active_margin_height = -0.1),
         with(|c: &mut ElevationConfig| c.erosion_uplift_noise = 1.5),
+        with(|c: &mut ElevationConfig| c.min_ocean_fraction = 1.5),
         with(|c: &mut ElevationConfig| c.erosion_iterations = 5000),
     ] {
         assert!(matches!(

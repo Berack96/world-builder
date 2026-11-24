@@ -114,7 +114,6 @@ pub(super) fn drain(graph: &WorldGraph, elevation: &[f32], water: &Water) -> Dra
 
         let mut discharge: Vec<f32> = water.rain.clone();
         let mut visible = vec![false; n];
-        let mut river_in = vec![false; members.len()];
         let mut fates: Vec<Fate> = Vec::with_capacity(members.len());
         fates.resize_with(members.len(), || Fate::Spurious);
         for &c in order.iter().rev() {
@@ -133,14 +132,14 @@ pub(super) fn drain(graph: &WorldGraph, elevation: &[f32], water: &Water) -> Dra
                 if cells[0] as usize == c {
                     let evaporation: f32 =
                         cells.iter().map(|&i| water.evaporation[i as usize]).sum();
-                    let fate = if out >= evaporation {
-                        if visible[c] {
-                            out -= evaporation;
-                            Fate::Overflowing
-                        } else {
-                            Fate::Spurious
-                        }
-                    } else if river_in[id as usize] {
+                    // A basin collecting less than a river's worth of water stays a filled plain.
+                    let fate = if out < water.threshold {
+                        Fate::Spurious
+                    } else if out >= evaporation {
+                        out -= evaporation;
+                        visible[c] = true;
+                        Fate::Overflowing
+                    } else {
                         match endorheic(
                             graph,
                             elevation,
@@ -156,8 +155,6 @@ pub(super) fn drain(graph: &WorldGraph, elevation: &[f32], water: &Water) -> Dra
                             }
                             None => Fate::Spurious,
                         }
-                    } else {
-                        Fate::Spurious
                     };
                     fates[id as usize] = fate;
                 } else if depression[target as usize] != id {
@@ -169,9 +166,6 @@ pub(super) fn drain(graph: &WorldGraph, elevation: &[f32], water: &Water) -> Dra
                 continue;
             }
             let t = target as usize;
-            if visible[c] && depression[t] != NONE && depression[t] != id {
-                river_in[depression[t] as usize] = true;
-            }
             discharge[t] += out;
             visible[t] |= visible[c];
         }
