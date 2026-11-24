@@ -212,12 +212,11 @@ impl ElevationLayer {
         field::add_extreme_detail(graph, &mut raw, config, rng.next_u32());
 
         let areas = graph.cell_area();
-        let sea = quantile::area_quantile(&raw, areas, config.ocean_ratio);
         let clip = config.outlier_clip_fraction;
-        let low = quantile::area_quantile(&raw, areas, clip).min(sea);
-        let high = (sea + config.relief_span)
-            .max(quantile::area_quantile(&raw, areas, 1.0 - clip))
-            .max(sea);
+        let [sea, low, high] =
+            quantile::area_quantiles(&raw, areas, [config.ocean_ratio, clip, 1.0 - clip]);
+        let low = low.min(sea);
+        let high = (sea + config.relief_span).max(high).max(sea);
         let normalize = |value: f32, from: f32, to: f32| {
             if to <= from {
                 0.0

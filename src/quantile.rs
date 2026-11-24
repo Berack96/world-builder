@@ -3,6 +3,15 @@
 /// Value below which lies `fraction` of the total area: cells sorted by value (ties by index)
 /// and areas accumulated in that order.
 pub(crate) fn area_quantile(values: &[f32], areas: &[f32], fraction: f32) -> f32 {
+    area_quantiles(values, areas, [fraction])[0]
+}
+
+/// [`area_quantile`] of each fraction, sorting the cells once.
+pub(crate) fn area_quantiles<const N: usize>(
+    values: &[f32],
+    areas: &[f32],
+    fractions: [f32; N],
+) -> [f32; N] {
     // Value bits flipped so that integers compare like `total_cmp`, then the index: unique
     // keys, so an unstable sort gives the same order.
     let mut keys: Vec<u64> = values
@@ -21,15 +30,17 @@ pub(crate) fn area_quantile(values: &[f32], areas: &[f32], fraction: f32) -> f32
     keys.sort_unstable();
     let order: Vec<u32> = keys.into_iter().map(|key| key as u32).collect();
     let total: f64 = areas.iter().map(|&a| f64::from(a)).sum();
-    let target = total * f64::from(fraction.clamp(0.0, 1.0));
-    let mut accumulated = 0.0;
-    for &i in &order {
-        accumulated += f64::from(areas[i as usize]);
-        if accumulated >= target {
-            return values[i as usize];
+    fractions.map(|fraction| {
+        let target = total * f64::from(fraction.clamp(0.0, 1.0));
+        let mut accumulated = 0.0;
+        for &i in &order {
+            accumulated += f64::from(areas[i as usize]);
+            if accumulated >= target {
+                return values[i as usize];
+            }
         }
-    }
-    order.last().map_or(0.0, |&i| values[i as usize])
+        order.last().map_or(0.0, |&i| values[i as usize])
+    })
 }
 
 #[cfg(test)]

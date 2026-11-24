@@ -130,8 +130,8 @@ pub(super) fn add_extreme_detail(
         return;
     }
     let areas = graph.cell_area();
-    let mountain = quantile::area_quantile(raw, areas, 1.0 - config.detail_extreme_fraction);
-    let floor = quantile::area_quantile(raw, areas, config.detail_extreme_fraction);
+    let fraction = config.detail_extreme_fraction;
+    let [mountain, floor] = quantile::area_quantiles(raw, areas, [1.0 - fraction, fraction]);
     let noise = OpenSimplex::new(noise_seed);
     let frequency = f64::from(config.detail_noise_frequency);
     let domain = NoiseDomain::new(graph);
