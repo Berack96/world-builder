@@ -227,25 +227,30 @@ impl ClimateLayer {
         let mut rng = Pcg64::seed_from_u64(seed::sub_seed(seed, seed::CLIMATE));
         let sea_level = temperature::sea_level(graph, config, &latitude, rng.next_u32());
 
-        // One step, not a fixed point: the land-sea contrast comes from a first temperature
-        // pass on the prevailing winds.
         progress.step(BuildStep::Climate(ClimateStep::Winds));
         let prevailing = wind::winds(graph, config, &latitude, &land_height);
+        // Ocean currents follow the prevailing winds: the thermal turn of the air is left out.
+        let cell_current = current::currents(graph, &latitude, &prevailing, is_ocean);
+        // One step, not a fixed point: the land-sea contrast comes from a first temperature
+        // pass on the prevailing winds.
         progress.step(BuildStep::Climate(ClimateStep::ThermalWinds));
-        let cell_wind = if config.thermal_wind_strength > 0.0 && range != 0.0 {
-            let first_current = current::currents(graph, &latitude, &prevailing, is_ocean);
-            let (first_air, first_water) = par::join(
-                || Transport::new(graph, &prevailing),
-                || Transport::new(graph, &first_current),
-            );
+        let thermal = config.thermal_wind_strength > 0.0 && range != 0.0;
+        let (first_air, water) = par::join(
+            || thermal.then(|| Transport::new(graph, &prevailing)),
+            || Transport::new(graph, &cell_current),
+        );
+        let water = temperature::water_temperatures(graph, config, &sea_level, is_ocean, &water)?;
+        let cell_wind = if let Some(first_air) = first_air {
             let (first, _) = temperature::temperatures(
                 graph,
                 config,
                 &sea_level,
                 &land_height,
                 is_ocean,
-                (&first_air, &first_water),
+                &first_air,
+                &water,
             )?;
+            drop(first_air);
             let anomaly: Vec<f32> = (0..first.len())
                 .map(|i| first[i] + config.elevation_lapse * land_height[i] - sea_level[i])
                 .collect();
@@ -253,20 +258,16 @@ impl ClimateLayer {
         } else {
             prevailing
         };
-
         progress.step(BuildStep::Climate(ClimateStep::Temperature));
-        let cell_current = current::currents(graph, &latitude, &cell_wind, is_ocean);
-        let (air, water) = par::join(
-            || Transport::new(graph, &cell_wind),
-            || Transport::new(graph, &cell_current),
-        );
+        let air = Transport::new(graph, &cell_wind);
         let (cell_temperature, marine) = temperature::temperatures(
             graph,
             config,
             &sea_level,
             &land_height,
             is_ocean,
-            (&air, &water),
+            &air,
+            &water,
         )?;
         let cell_seasonal_range = par::map(latitude.len(), |i| {
             config.seasonal_amplitude

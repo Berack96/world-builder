@@ -25,30 +25,41 @@ pub(super) fn sea_level(
     })
 }
 
-/// Temperature of each cell, in °C, and the share of marine air over it, in `[0, 1]`.
+/// Surface temperature of the water carried by `current`, in °C; land keeps its sea-level
+/// temperature.
+pub(super) fn water_temperatures(
+    graph: &WorldGraph,
+    config: &ClimateConfig,
+    sea_level: &[f32],
+    is_ocean: &[bool],
+    current: &Transport,
+) -> Result<Vec<f32>, WorldgenError> {
+    let areas = graph.cell_area();
+    // Temperature is carried, not accumulated: each cell mixes the water flowing in with the
+    // local value, whatever the divergence of the flow.
+    let mixing = 1.0 / config.current_mixing_distance;
+    // The sweeps start from the local temperatures.
+    current.advect(sea_level.to_vec(), |i, inflow, incoming, _| {
+        if !is_ocean[i] {
+            return sea_level[i];
+        }
+        let local = areas[i] * mixing;
+        (inflow + local * sea_level[i]) / (incoming + local)
+    })
+}
+
+/// Temperature of each cell, in °C, and the share of marine air over it, in `[0, 1]`, from the
+/// water temperatures of [`water_temperatures`].
 pub(super) fn temperatures(
     graph: &WorldGraph,
     config: &ClimateConfig,
     sea_level: &[f32],
     land_height: &[f32],
     is_ocean: &[bool],
-    (wind, current): (&Transport, &Transport),
+    wind: &Transport,
+    water: &[f32],
 ) -> Result<(Vec<f32>, Vec<f32>), WorldgenError> {
     let areas = graph.cell_area();
-
-    // Temperature is carried, not accumulated: each cell mixes the water or air flowing in
-    // with the local value, whatever the divergence of the flow.
-    let mixing = 1.0 / config.current_mixing_distance;
-    let water = || {
-        // The sweeps start from the local temperatures.
-        current.advect(sea_level.to_vec(), |i, inflow, incoming, _| {
-            if !is_ocean[i] {
-                return sea_level[i];
-            }
-            let local = areas[i] * mixing;
-            (inflow + local * sea_level[i]) / (incoming + local)
-        })
-    };
 
     // Share of marine air over each cell and the sea temperature it carries.
     let decay = 1.0 / config.rain_distance;
@@ -64,9 +75,8 @@ pub(super) fn temperatures(
             }
         })
     };
-    let (water, marine) = par::join(water, || marine_air(&|_| 1.0));
-    let (water, marine) = (water?, marine?);
-    let marine_heat = marine_air(&|i| water[i])?;
+    let (marine, marine_heat) = par::join(|| marine_air(&|_| 1.0), || marine_air(&|i| water[i]));
+    let (marine, marine_heat) = (marine?, marine_heat?);
 
     let temperature = (0..sea_level.len())
         .map(|i| {

@@ -66,11 +66,11 @@ pub enum ElevationStep {
 /// Step of [`BuildStage::Climate`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ClimateStep {
-    /// Prevailing winds.
+    /// Prevailing winds and ocean currents.
     Winds,
-    /// First temperature pass and thermal winds.
+    /// Sea temperatures, first temperature pass and thermal winds.
     ThermalWinds,
-    /// Ocean currents and temperatures.
+    /// Temperatures.
     Temperature,
     /// Moisture cycle.
     Moisture,
