@@ -86,21 +86,21 @@ pub enum Tessellation {
         /// Approximate number of cells.
         max_cells: usize,
     },
-    /// Finite plane tessellated with Poisson Disk Sampling + planar Voronoi.
+    /// Finite plane tessellated with stratified sampling + planar Voronoi.
     VoronoiPlane {
         /// Approximate number of cells.
         max_cells: usize,
         /// Width over height of the domain.
         aspect_ratio: f32,
     },
-    /// Two-dimensional torus tessellated with periodic Poisson Disk Sampling + Voronoi.
+    /// Two-dimensional torus tessellated with periodic stratified sampling + Voronoi.
     VoronoiTorus {
         /// Approximate number of cells.
         max_cells: usize,
         /// Width over height of the domain.
         aspect_ratio: f32,
     },
-    /// Cylindrical ring tessellated with Poisson Disk Sampling periodic in longitude.
+    /// Cylindrical ring tessellated with stratified sampling periodic in longitude.
     VoronoiRing {
         /// Approximate number of cells.
         max_cells: usize,
@@ -185,8 +185,8 @@ impl TryFrom<WorldGraphData> for WorldGraph {
 
 impl WorldGraph {
     /// Builds the graph of `tessellation`; `lloyd_iterations` overrides the default number of
-    /// Lloyd relaxation iterations (0 for regular grids, 1 for jittered ones, 3 for Voronoi
-    /// ones), each one a pass over every cell; `QuadSphere` and `PlanarSquare` are never relaxed.
+    /// Lloyd relaxation iterations (0 for regular grids, 1 for jittered ones, 2 for
+    /// `VoronoiSphere`, 3 for the flat Voronoi ones), each one a pass over every cell; `QuadSphere` and `PlanarSquare` are never relaxed.
     ///
     /// Above [`DEFAULT_JITTER`] triangles can flip, more likely the more cells there are, and
     /// the build then fails with [`WorldgenError::DegenerateMesh`] for some seeds.
@@ -265,7 +265,7 @@ impl WorldGraph {
             Tessellation::VoronoiSphere { max_cells } => {
                 check_voronoi_cells(max_cells)?;
                 let (points, triangles) =
-                    voronoi::sphere(max_cells, seed, lloyd_iterations.unwrap_or(3))?;
+                    voronoi::sphere(max_cells, seed, lloyd_iterations.unwrap_or(2))?;
                 return Self::from_sphere(tessellation, dual::voronoi(points, &triangles)?);
             }
             Tessellation::PlanarHex {
@@ -416,8 +416,9 @@ impl WorldGraph {
                 name: "max_cells",
                 reason: "too many cells",
             })?;
+        drop(edges);
 
-        let half_edges = 2 * edges.len();
+        let half_edges = 2 * mesh_edges.len();
         let mut edge_distance = vec![0.0; half_edges];
         let mut edge_shared_length = vec![0.0; half_edges];
         let mut edge_direction = vec![Vec3::ZERO; half_edges];
@@ -427,19 +428,22 @@ impl WorldGraph {
             let chord = to - from;
             (chord - from * from.dot(chord)).normalize().as_vec3()
         };
-        let metrics = par::map(mesh_edges.len(), |k| {
-            let [a, b, x, y] = mesh_edges[k];
-            let (p, q) = (points[a as usize], points[b as usize]);
-            let distance = dual::arc(p, q) as f32;
-            let side = dual::arc(centers[x as usize], centers[y as usize]) as f32;
-            (distance, side, direction(p, q), direction(q, p))
-        });
-        for (&(distance, side, forward, backward), &id) in metrics.iter().zip(&ids) {
-            let twin = csr.twin(id).expect("the graph is undirected");
-            for (e, direction) in [(id.id(), forward), (twin.id(), backward)] {
-                edge_distance[e] = distance;
-                edge_shared_length[e] = side;
-                edge_direction[e] = direction;
+        // In chunks, so the metrics are never all held twice.
+        for (chunk, ids) in mesh_edges.chunks(1 << 16).zip(ids.chunks(1 << 16)) {
+            let metrics = par::map(chunk.len(), |k| {
+                let [a, b, x, y] = chunk[k];
+                let (p, q) = (points[a as usize], points[b as usize]);
+                let distance = dual::arc(p, q) as f32;
+                let side = dual::arc(centers[x as usize], centers[y as usize]) as f32;
+                (distance, side, direction(p, q), direction(q, p))
+            });
+            for (&(distance, side, forward, backward), &id) in metrics.iter().zip(ids) {
+                let twin = csr.twin(id).expect("the graph is undirected");
+                for (e, direction) in [(id.id(), forward), (twin.id(), backward)] {
+                    edge_distance[e] = distance;
+                    edge_shared_length[e] = side;
+                    edge_direction[e] = direction;
+                }
             }
         }
 
@@ -534,9 +538,10 @@ impl WorldGraph {
                 name: "max_cells",
                 reason: "too many cells",
             })?;
+        drop(edges);
         let offset = |from: DVec2, to: DVec2| flat::wrap(to - from, mesh.period);
 
-        let half_edges = 2 * edges.len();
+        let half_edges = 2 * mesh.edges.len();
         let mut edge_distance = vec![0.0; half_edges];
         let mut edge_shared_length = vec![0.0; half_edges];
         let mut edge_direction = vec![Vec3::ZERO; half_edges];
@@ -548,17 +553,20 @@ impl WorldGraph {
             let direction = (delta.x * du + delta.y * dv).normalize().as_vec3();
             (delta.length() as f32, direction)
         };
-        let metrics = par::map(mesh.edges.len(), |k| {
-            let [a, b, x, y] = mesh.edges[k].map(|v| v as usize);
-            let side = offset(mesh.corners[x], mesh.corners[y]).length() as f32;
-            (side, from(a, b), from(b, a))
-        });
-        for (&(side, forward, backward), &id) in metrics.iter().zip(&ids) {
-            let twin = csr.twin(id).expect("the graph is undirected");
-            for (e, (distance, direction)) in [(id.id(), forward), (twin.id(), backward)] {
-                edge_distance[e] = distance;
-                edge_shared_length[e] = side;
-                edge_direction[e] = direction;
+        // In chunks, so the metrics are never all held twice.
+        for (chunk, ids) in mesh.edges.chunks(1 << 16).zip(ids.chunks(1 << 16)) {
+            let metrics = par::map(chunk.len(), |k| {
+                let [a, b, x, y] = chunk[k].map(|v| v as usize);
+                let side = offset(mesh.corners[x], mesh.corners[y]).length() as f32;
+                (side, from(a, b), from(b, a))
+            });
+            for (&(side, forward, backward), &id) in metrics.iter().zip(ids) {
+                let twin = csr.twin(id).expect("the graph is undirected");
+                for (e, (distance, direction)) in [(id.id(), forward), (twin.id(), backward)] {
+                    edge_distance[e] = distance;
+                    edge_shared_length[e] = side;
+                    edge_direction[e] = direction;
+                }
             }
         }
 

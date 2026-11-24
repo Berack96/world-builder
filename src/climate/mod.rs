@@ -187,6 +187,17 @@ impl ClimateLayer {
         config: &ClimateConfig,
         seed: u64,
     ) -> Result<Self, WorldgenError> {
+        Self::generate_with_air(graph, elevation, config, seed).map(|(climate, _)| climate)
+    }
+
+    /// [`Self::generate`], also returning the air transport, which [`Self::update_with_air`]
+    /// reuses.
+    pub(crate) fn generate_with_air(
+        graph: &WorldGraph,
+        elevation: &ElevationLayer,
+        config: &ClimateConfig,
+        seed: u64,
+    ) -> Result<(Self, Transport), WorldgenError> {
         config.validate()?;
         if elevation.cell_elevation().len() != graph.cell_count() as usize {
             return Err(WorldgenError::InvalidParameter {
@@ -201,10 +212,9 @@ impl ClimateLayer {
             .collect();
         let tilt = f64::from(config.axial_tilt);
         let range = config.temperature_equator - config.temperature_pole;
-        let cell_insolation = latitude
-            .iter()
-            .map(|&l| season::mean_insolation(f64::from(l), tilt) as f32)
-            .collect();
+        let cell_insolation = par::map(latitude.len(), |i| {
+            season::mean_insolation(f64::from(latitude[i]), tilt) as f32
+        });
         let land_height: Vec<f32> = elevation
             .cell_elevation()
             .iter()
@@ -252,14 +262,12 @@ impl ClimateLayer {
             is_ocean,
             (&air, &water),
         )?;
-        let cell_seasonal_range = (0..latitude.len())
-            .map(|i| {
-                config.seasonal_amplitude
-                    * range.abs()
-                    * season::seasonal_swing(f64::from(latitude[i]), tilt) as f32
-                    * (1.0 - config.ocean_seasonal_damping * marine[i])
-            })
-            .collect();
+        let cell_seasonal_range = par::map(latitude.len(), |i| {
+            config.seasonal_amplitude
+                * range.abs()
+                * season::seasonal_swing(f64::from(latitude[i]), tilt) as f32
+                * (1.0 - config.ocean_seasonal_damping * marine[i])
+        });
         let moisture = humidity::moisture(
             graph,
             config,
@@ -270,7 +278,7 @@ impl ClimateLayer {
             &air,
             None,
         )?;
-        Ok(Self {
+        let climate = Self {
             cell_insolation,
             cell_seasonal_range,
             cell_wind,
@@ -279,7 +287,8 @@ impl ClimateLayer {
             cell_humidity: moisture.humidity,
             cell_precipitation: moisture.precipitation,
             cell_evaporation: moisture.evaporation,
-        })
+        };
+        Ok((climate, air))
     }
 
     /// Updates the climate after `hydrology` reshaped the terrain of `elevation`: the lapse
@@ -298,6 +307,19 @@ impl ClimateLayer {
         elevation: &ElevationLayer,
         hydrology: &HydrologyLayer,
         config: &ClimateConfig,
+    ) -> Result<(), WorldgenError> {
+        self.update_with_air(graph, elevation, hydrology, config, None)
+    }
+
+    /// [`Self::update`] with the air transport [`Self::generate_with_air`] returned, or a new
+    /// one when `None`.
+    pub(crate) fn update_with_air(
+        &mut self,
+        graph: &WorldGraph,
+        elevation: &ElevationLayer,
+        hydrology: &HydrologyLayer,
+        config: &ClimateConfig,
+        air: Option<&Transport>,
     ) -> Result<(), WorldgenError> {
         config.validate()?;
         let n = graph.cell_count() as usize;
@@ -324,6 +346,14 @@ impl ClimateLayer {
         let is_water: Vec<bool> = (0..n)
             .map(|i| is_ocean[i] || hydrology.cell_lake()[i].is_some())
             .collect();
+        let built;
+        let air = match air {
+            Some(air) => air,
+            None => {
+                built = Transport::new(graph, &self.cell_wind);
+                &built
+            }
+        };
         let moisture = humidity::moisture(
             graph,
             config,
@@ -331,7 +361,7 @@ impl ClimateLayer {
             &surface,
             &is_water,
             &self.cell_wind,
-            &Transport::new(graph, &self.cell_wind),
+            air,
             Some(&self.cell_humidity),
         )?;
         self.cell_temperature = temperature;
@@ -387,7 +417,7 @@ impl ClimateLayer {
 
 /// Upwind finite volume transport by a velocity field: the flux from `i` to `j` is
 /// `l_ij * max(0, v_i · û_ij)`. Built once per field, it serves every quantity the field carries.
-pub(super) struct Transport {
+pub(crate) struct Transport {
     incoming: Vec<f32>,
     outflow: Vec<f32>,
     /// Cells in upwind order.
@@ -419,15 +449,12 @@ impl Transport {
                 *out += f;
             }
         }
-        let mut influx = vec![0.0f32; flux.len()];
-        let mut incoming = vec![0.0f32; cell_count];
-        for (i, total) in incoming.iter_mut().enumerate() {
-            for (edge, _) in graph.neighbors(CellId(i as u32)) {
-                let f = flux[edges.twin(edge).expect("the graph is undirected").id()];
-                influx[edge.id()] = f;
-                *total += f;
-            }
-        }
+        let influx = |edge| flux[edges.twin(edge).expect("the graph is undirected").id()];
+        let incoming = par::map(cell_count, |i| {
+            graph
+                .neighbors(CellId(i as u32))
+                .fold(0.0f32, |total, (edge, _)| total + influx(edge))
+        });
         let order = upwind_order(graph, &flux);
         let mut rank = vec![0u32; cell_count];
         for (r, &i) in order.iter().enumerate() {
@@ -441,8 +468,9 @@ impl Transport {
         target_offsets.push(0);
         for &i in &order {
             for (edge, j) in graph.neighbors(CellId(i as u32)) {
-                if influx[edge.id()] != 0.0 {
-                    sources.push((j.0, influx[edge.id()]));
+                let f = influx(edge);
+                if f != 0.0 {
+                    sources.push((j.0, f));
                 }
                 if flux[edge.id()] > 0.0 {
                     targets.push(rank[j.0 as usize]);

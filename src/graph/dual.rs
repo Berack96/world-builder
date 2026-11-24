@@ -70,14 +70,26 @@ pub(super) fn voronoi(points: Vec<DVec3>, triangles: &[[u32; 3]]) -> Result<Mesh
 
 /// Geodesic distance between two unit vectors, accurate for close points.
 pub(super) fn arc(a: DVec3, b: DVec3) -> f64 {
-    libm::atan2(a.cross(b).length(), a.dot(b))
+    atan2(a.cross(b).length(), a.dot(b))
+}
+
+/// `libm::atan2`, by its Taylor series for small angles, where it is as exact and much faster.
+fn atan2(y: f64, x: f64) -> f64 {
+    if x > 0.0 && y.abs() < 0.01 * x {
+        let t = y / x;
+        let t2 = t * t;
+        // The next term is below 1e-20 of the result.
+        t * (1.0 - t2 * (1.0 / 3.0 - t2 * (1.0 / 5.0 - t2 * (1.0 / 7.0 - t2 / 9.0))))
+    } else {
+        libm::atan2(y, x)
+    }
 }
 
 /// Area of the spherical triangle `a b c` (Van Oosterom-Strackee), negative if it is clockwise
 /// seen from outside.
 pub(super) fn triangle_area(a: DVec3, b: DVec3, c: DVec3) -> f64 {
     let det = a.dot(b.cross(c));
-    2.0 * libm::atan2(det, 1.0 + a.dot(b) + b.dot(c) + c.dot(a))
+    2.0 * atan2(det, 1.0 + a.dot(b) + b.dot(c) + c.dot(a))
 }
 
 /// Whether [`triangle_area`] is positive, read from the sign of the determinant: away from 0

@@ -81,9 +81,10 @@ impl PlanetBuilder {
         let graph = WorldGraph::new(tessellation, seed, lloyd_iterations)?;
         let tectonics = TectonicsLayer::generate(&graph, &config.tectonics, seed)?;
         let elevation = ElevationLayer::generate(&graph, &tectonics, &config.elevation, seed)?;
-        let mut climate = ClimateLayer::generate(&graph, &elevation, &config.climate, seed)?;
+        let (mut climate, air) =
+            ClimateLayer::generate_with_air(&graph, &elevation, &config.climate, seed)?;
         let hydrology = HydrologyLayer::generate(&graph, &elevation, &climate, &config.hydrology)?;
-        climate.update(&graph, &elevation, &hydrology, &config.climate)?;
+        climate.update_with_air(&graph, &elevation, &hydrology, &config.climate, Some(&air))?;
         let biomes =
             BiomeLayer::generate(&graph, &elevation, &climate, &hydrology, &config.biomes)?;
         Ok(GeneratedWorld {
