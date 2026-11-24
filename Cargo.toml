@@ -10,7 +10,7 @@ keywords = ["procedural", "worldgen", "planet", "voronoi", "terrain"]
 categories = ["game-development", "simulation"]
 
 [dependencies]
-bergraph = { git = "https://github.com/Berack96/bergraph", rev = "c754a8c", features = ["serde"] }
+bergraph = { git = "https://github.com/Berack96/bergraph", rev = "3eda9d3", features = ["serde"] }
 delaunator = "1.1"
 glam = { version = "0.34", features = ["serde", "libm"] }
 libm = "0.2"
