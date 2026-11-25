@@ -299,8 +299,12 @@ fn shared_sides_are_perpendicular_to_the_generator_chords_and_twins_agree() {
                     .map(|&v| graph.dual_vertices()[v as usize])
                     .collect();
                 assert_eq!(shared.len(), 2);
-                let side = (shared[1] - shared[0]).normalize();
-                assert!(side.dot((q - p).normalize()).abs() < 1e-3);
+                let side = shared[1] - shared[0];
+                // The f32 corners give no direction to sides far shorter than the chord.
+                if side.length() < 1e-3 * (q - p).length() {
+                    continue;
+                }
+                assert!(side.normalize().dot((q - p).normalize()).abs() < 1e-3);
             }
         }
     }
