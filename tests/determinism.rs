@@ -19,19 +19,31 @@ fn hash(value: &impl Serialize) -> u64 {
 /// Hashes of the graph, tectonics, elevation, climate, hydrology, updated climate, biomes and
 /// regions.
 fn hashes(tessellation: Tessellation) -> [u64; 8] {
+    hashes_with(
+        tessellation,
+        &TectonicsConfig::default(),
+        &ClimateConfig::default(),
+    )
+}
+
+/// [`hashes`] with the given tectonics and climate parameters.
+fn hashes_with(
+    tessellation: Tessellation,
+    tectonics_config: &TectonicsConfig,
+    config: &ClimateConfig,
+) -> [u64; 8] {
     let seed = 1;
     let graph = WorldGraph::new(tessellation, seed, None).unwrap();
-    let tectonics = TectonicsLayer::generate(&graph, &TectonicsConfig::default(), seed).unwrap();
+    let tectonics = TectonicsLayer::generate(&graph, tectonics_config, seed).unwrap();
     let elevation =
         ElevationLayer::generate(&graph, &tectonics, &ElevationConfig::default(), seed).unwrap();
-    let config = ClimateConfig::default();
-    let mut climate = ClimateLayer::generate(&graph, &elevation, &config, seed).unwrap();
+    let mut climate = ClimateLayer::generate(&graph, &elevation, config, seed).unwrap();
     let first_climate = hash(&climate);
     let hydrology =
         HydrologyLayer::generate(&graph, &elevation, &climate, &HydrologyConfig::default())
             .unwrap();
     climate
-        .update(&graph, &elevation, &hydrology, &config)
+        .update(&graph, &elevation, &hydrology, config)
         .unwrap();
     let biomes = BiomeLayer::generate(
         &graph,
@@ -207,6 +219,72 @@ fn every_topology_matches_its_golden_hashes() {
     ];
     for (tessellation, golden) in cases.into_iter().zip(golden) {
         let actual = hashes(tessellation);
+        assert_eq!(
+            actual.map(|h| format!("{h:#018x}")),
+            golden.map(|h| format!("{h:#018x}")),
+            "{tessellation:?}: graph, tectonics, elevation, climate, hydrology, updated climate, biomes, regions"
+        );
+    }
+}
+
+/// The coarse climate solver and the noise lattices, which default parameters only reach on
+/// larger graphs.
+#[test]
+fn coarse_solvers_match_their_golden_hashes() {
+    let (max_cells, aspect_ratio) = (3000, 2.0);
+    let mut tectonics = TectonicsConfig::default();
+    tectonics.continent_noise_frequency = 0.05;
+    tectonics.boundary_warp_frequency = 0.1;
+    let mut climate = ClimateConfig::default();
+    climate.solver_cells = 1000;
+    let cases = [
+        Tessellation::GoldbergSphere {
+            max_cells,
+            jitter: DEFAULT_JITTER,
+        },
+        Tessellation::VoronoiPlane {
+            max_cells,
+            aspect_ratio,
+        },
+        Tessellation::VoronoiTorus {
+            max_cells,
+            aspect_ratio,
+        },
+    ];
+    let golden: [[u64; 8]; 3] = [
+        [
+            0x6816f627df263201,
+            0x19677214ddf273e8,
+            0x6c1c2702f827a7ce,
+            0xdffe0cc8b09ab92d,
+            0x620a9b46fde4495f,
+            0xced086b3a931194e,
+            0x95b6d67f9ad2438e,
+            0x2db001204bdcaf4f,
+        ],
+        [
+            0xb98d471ca8f5f437,
+            0x4a31ef35123c74aa,
+            0x9696af7bdef07abe,
+            0xdc8ef3fe064418f8,
+            0xeb00c782f89dac22,
+            0xd5942246e7817f8d,
+            0xebc688f58b0d67fc,
+            0x921a9eff7bebe4f5,
+        ],
+        [
+            0x2ffeb3918ac753c0,
+            0xb266fd336b115c78,
+            0x11ab9946274b625e,
+            0x06b81fff64c8fbf1,
+            0x9bba29e55ced6c82,
+            0xdbaf80554aeb2f99,
+            0xd8548025de7c5e23,
+            0x4c753f255cecc1b3,
+        ],
+    ];
+    for (tessellation, golden) in cases.into_iter().zip(golden) {
+        let actual = hashes_with(tessellation, &tectonics, &climate);
         assert_eq!(
             actual.map(|h| format!("{h:#018x}")),
             golden.map(|h| format!("{h:#018x}")),

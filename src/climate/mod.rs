@@ -1,6 +1,7 @@
 //! Climate: insolation, prevailing winds, ocean currents, temperature and the moisture cycle
 //! that gives precipitation and evaporation.
 
+mod coarse;
 mod current;
 mod humidity;
 mod season;
@@ -18,6 +19,7 @@ use serde::{Deserialize, Serialize};
 use crate::progress::{BuildStep, ClimateStep, Progress};
 use crate::tectonics::MAX_PARAMETER;
 use crate::{CellId, ElevationLayer, HydrologyLayer, WorldGraph, WorldgenError, par, seed};
+use coarse::{Coarse, Weights};
 
 /// Bound of the updates of [`Transport::advect`], in total, as a multiple of the cell count.
 const MAX_SWEEPS: u64 = 2_000;
@@ -71,6 +73,11 @@ pub struct ClimateConfig {
     /// Rate, per planet radius of wind path, at which air over open water moves towards its
     /// moisture capacity.
     pub evaporation_rate: f32,
+    /// Cells the winds, temperatures and moisture are solved on: a graph with at least twice
+    /// as many solves them on a graph of the same tessellation with this many cells and
+    /// interpolates them back, with the lapse rate, the orographic rain and the evaporation
+    /// of its own relief. At least 1000.
+    pub solver_cells: u32,
 }
 
 impl Default for ClimateConfig {
@@ -94,6 +101,7 @@ impl Default for ClimateConfig {
             // About the share of land rain that evapotranspiration returns to the air on Earth.
             land_recycling: 0.6,
             evaporation_rate: 10.0,
+            solver_cells: 100_000,
         }
     }
 }
@@ -148,6 +156,9 @@ impl ClimateConfig {
                 return invalid(name, "must be in [0, 1000]");
             }
         }
+        if self.solver_cells < 1000 {
+            return invalid("solver_cells", "must be at least 1000");
+        }
         let distances = [
             ("current_mixing_distance", self.current_mixing_distance),
             ("rain_distance", self.rain_distance),
@@ -192,15 +203,15 @@ impl ClimateLayer {
             .map(|(climate, _)| climate)
     }
 
-    /// [`Self::generate`], also returning the air transport, which [`Self::update_with_air`]
-    /// reuses, and reporting its four steps to `progress`.
+    /// [`Self::generate`], also returning the solver [`Self::update_with_air`] reuses, and
+    /// reporting its four steps to `progress`.
     pub(crate) fn generate_with_air(
         graph: &WorldGraph,
         elevation: &ElevationLayer,
         config: &ClimateConfig,
         seed: u64,
         progress: &mut Progress,
-    ) -> Result<(Self, Transport), WorldgenError> {
+    ) -> Result<(Self, Solver), WorldgenError> {
         config.validate()?;
         if elevation.cell_elevation().len() != graph.cell_count() as usize {
             return Err(WorldgenError::InvalidParameter {
@@ -208,6 +219,102 @@ impl ClimateLayer {
                 reason: "was generated on another graph",
             });
         }
+        let land_height: Vec<f32> = elevation
+            .cell_elevation()
+            .iter()
+            .map(|&e| e.max(0.0))
+            .collect();
+        let is_ocean = elevation.cell_is_ocean();
+        if !coarse_solver(graph, config) {
+            let (climate, air) =
+                Self::solve(graph, &land_height, is_ocean, config, seed, progress)?;
+            return Ok((climate, Solver::Fine(air)));
+        }
+        let coarse = Coarse::new(graph, config.solver_cells as usize)?;
+        let coarse_height = coarse.restrict(graph, &land_height);
+        let coarse_ocean = coarse.restrict_mask(graph, is_ocean);
+        let (solved, _) = Self::solve(
+            &coarse.graph,
+            &coarse_height,
+            &coarse_ocean,
+            config,
+            seed,
+            progress,
+        )?;
+        let lapse = config.elevation_lapse;
+        // Land temperatures go back to sea level, to take the lapse rate of the fine relief.
+        let sea_level: Vec<f32> = (0..coarse_ocean.len())
+            .map(|c| {
+                let lapsed = if coarse_ocean[c] {
+                    0.0
+                } else {
+                    lapse * coarse_height[c]
+                };
+                solved.cell_temperature[c] + lapsed
+            })
+            .collect();
+        let by_kind = coarse.weights(graph, Some((&coarse_ocean[..], is_ocean)));
+        let cell_temperature = by_kind
+            .apply(&sea_level)
+            .into_iter()
+            .zip(&land_height)
+            .map(|(t, &h)| t - lapse * h)
+            .collect::<Vec<f32>>();
+        let tangent = |i: usize, v: Vec3| {
+            let normal = graph.cell_normal()[i];
+            v - v.dot(normal) * normal
+        };
+        let cell_wind: Vec<Vec3> = by_kind
+            .apply(&solved.cell_wind)
+            .into_iter()
+            .enumerate()
+            .map(|(i, w)| tangent(i, w).normalize_or_zero())
+            .collect();
+        let cell_current = by_kind
+            .apply(&solved.cell_current)
+            .into_iter()
+            .enumerate()
+            .map(|(i, c)| {
+                if is_ocean[i] {
+                    tangent(i, c)
+                } else {
+                    Vec3::ZERO
+                }
+            })
+            .collect();
+        let humidity = by_kind.apply(&solved.cell_humidity);
+        let moisture = humidity::local(
+            graph,
+            config,
+            &cell_temperature,
+            &land_height,
+            is_ocean,
+            &cell_wind,
+            humidity,
+        );
+        let climate = Self {
+            cell_insolation: insolation(graph, config),
+            cell_seasonal_range: by_kind.apply(&solved.cell_seasonal_range),
+            cell_wind,
+            cell_current,
+            cell_temperature,
+            cell_humidity: moisture.humidity,
+            cell_precipitation: moisture.precipitation,
+            cell_evaporation: moisture.evaporation,
+        };
+        Ok((climate, Solver::Coarse(Box::new(coarse), by_kind)))
+    }
+
+    /// Climate of `graph` with the relief `land_height` and the ocean `is_ocean`, and the air
+    /// transport.
+    fn solve(
+        graph: &WorldGraph,
+        land_height: &[f32],
+        is_ocean: &[bool],
+        config: &ClimateConfig,
+        seed: u64,
+        progress: &mut Progress,
+    ) -> Result<(Self, Transport), WorldgenError> {
         let latitude: Vec<f32> = graph
             .cell_latitude()
             .iter()
@@ -215,20 +322,11 @@ impl ClimateLayer {
             .collect();
         let tilt = f64::from(config.axial_tilt);
         let range = config.temperature_equator - config.temperature_pole;
-        let cell_insolation = par::map(latitude.len(), |i| {
-            season::mean_insolation(f64::from(latitude[i]), tilt) as f32
-        });
-        let land_height: Vec<f32> = elevation
-            .cell_elevation()
-            .iter()
-            .map(|&e| e.max(0.0))
-            .collect();
-        let is_ocean = elevation.cell_is_ocean();
         let mut rng = Pcg64::seed_from_u64(seed::sub_seed(seed, seed::CLIMATE));
         let sea_level = temperature::sea_level(graph, config, &latitude, rng.next_u32());
 
         progress.step(BuildStep::Climate(ClimateStep::Winds));
-        let prevailing = wind::winds(graph, config, &latitude, &land_height);
+        let prevailing = wind::winds(graph, config, &latitude, land_height);
         // Ocean currents follow the prevailing winds: the thermal turn of the air is left out.
         let cell_current = current::currents(graph, &latitude, &prevailing, is_ocean);
         // One step, not a fixed point: the land-sea contrast is that of the sea surface carried
@@ -256,7 +354,7 @@ impl ClimateLayer {
             graph,
             config,
             &sea_level,
-            &land_height,
+            land_height,
             is_ocean,
             &air,
             &water,
@@ -272,14 +370,14 @@ impl ClimateLayer {
             graph,
             config,
             &cell_temperature,
-            &land_height,
+            land_height,
             is_ocean,
             &cell_wind,
             &air,
             None,
         )?;
         let climate = Self {
-            cell_insolation,
+            cell_insolation: insolation(graph, config),
             cell_seasonal_range,
             cell_wind,
             cell_current,
@@ -319,7 +417,7 @@ impl ClimateLayer {
         elevation: &ElevationLayer,
         hydrology: &HydrologyLayer,
         config: &ClimateConfig,
-        air: Option<&Transport>,
+        solver: Option<&Solver>,
     ) -> Result<(), WorldgenError> {
         config.validate()?;
         let n = graph.cell_count() as usize;
@@ -347,23 +445,62 @@ impl ClimateLayer {
             .map(|i| is_ocean[i] || hydrology.cell_lake()[i].is_some())
             .collect();
         let built;
-        let air = match air {
-            Some(air) => air,
+        let solver = match solver {
+            Some(solver) => solver,
             None => {
-                built = Transport::new(graph, &self.cell_wind);
+                built = if coarse_solver(graph, config) {
+                    let coarse = Coarse::new(graph, config.solver_cells as usize)?;
+                    let ocean = coarse.restrict_mask(graph, is_ocean);
+                    let by_kind = coarse.weights(graph, Some((&ocean, is_ocean)));
+                    Solver::Coarse(Box::new(coarse), by_kind)
+                } else {
+                    Solver::Fine(Transport::new(graph, &self.cell_wind))
+                };
                 &built
             }
         };
-        let moisture = humidity::moisture(
-            graph,
-            config,
-            &temperature,
-            &surface,
-            &is_water,
-            &self.cell_wind,
-            air,
-            Some(&self.cell_humidity),
-        )?;
+        let moisture = match solver {
+            Solver::Fine(air) => humidity::moisture(
+                graph,
+                config,
+                &temperature,
+                &surface,
+                &is_water,
+                &self.cell_wind,
+                air,
+                Some(&self.cell_humidity),
+            )?,
+            Solver::Coarse(coarse, by_kind) => {
+                let water = coarse.restrict_mask(graph, &is_water);
+                let normals = coarse.graph.cell_normal();
+                let wind: Vec<Vec3> = coarse
+                    .restrict(graph, &self.cell_wind)
+                    .into_iter()
+                    .enumerate()
+                    .map(|(c, w)| (w - w.dot(normals[c]) * normals[c]).normalize_or_zero())
+                    .collect();
+                let carried = humidity::moisture(
+                    &coarse.graph,
+                    config,
+                    &coarse.restrict(graph, &temperature),
+                    &coarse.restrict(graph, &surface),
+                    &water,
+                    &wind,
+                    &Transport::new(&coarse.graph, &wind),
+                    Some(&coarse.restrict(graph, &self.cell_humidity)),
+                )?;
+                let humidity = by_kind.apply(&carried.humidity);
+                humidity::local(
+                    graph,
+                    config,
+                    &temperature,
+                    &surface,
+                    &is_water,
+                    &self.cell_wind,
+                    humidity,
+                )
+            }
+        };
         self.cell_temperature = temperature;
         self.cell_humidity = moisture.humidity;
         self.cell_precipitation = moisture.precipitation;
@@ -413,6 +550,28 @@ impl ClimateLayer {
     pub fn cell_evaporation(&self) -> &[f32] {
         &self.cell_evaporation
     }
+}
+
+/// What [`ClimateLayer::update_with_air`] reuses from [`ClimateLayer::generate_with_air`]:
+/// the air transport of the graph, or the coarser graph the climate is solved on with the
+/// weights that carry its values back, which keep land and ocean apart.
+pub(crate) enum Solver {
+    Fine(Transport),
+    Coarse(Box<Coarse>, Weights),
+}
+
+/// Whether the climate of `graph` is solved on a coarser graph.
+fn coarse_solver(graph: &WorldGraph, config: &ClimateConfig) -> bool {
+    u64::from(graph.cell_count()) >= 2 * u64::from(config.solver_cells)
+}
+
+/// Annual mean insolation of each cell, relative to the planet's mean.
+fn insolation(graph: &WorldGraph, config: &ClimateConfig) -> Vec<f32> {
+    let tilt = f64::from(config.axial_tilt);
+    par::map(graph.cell_count() as usize, |i| {
+        let latitude = f64::from(graph.cell_latitude()[i] * FRAC_PI_2);
+        season::mean_insolation(latitude, tilt) as f32
+    })
 }
 
 /// Upwind finite volume transport by a velocity field: the flux from `i` to `j` is
