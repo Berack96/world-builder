@@ -76,7 +76,8 @@ pub struct ClimateConfig {
     /// Cells the winds, temperatures and moisture are solved on: a graph with at least twice
     /// as many solves them on a graph of the same tessellation with this many cells and
     /// interpolates them back, with the lapse rate, the orographic rain and the evaporation
-    /// of its own relief. At least 1000.
+    /// of its own relief. Faster on large graphs, less detailed. 0 or at least half the cells
+    /// of the graph solves them on the graph itself; otherwise at least 1000.
     pub solver_cells: u32,
 }
 
@@ -156,8 +157,8 @@ impl ClimateConfig {
                 return invalid(name, "must be in [0, 1000]");
             }
         }
-        if self.solver_cells < 1000 {
-            return invalid("solver_cells", "must be at least 1000");
+        if self.solver_cells != 0 && self.solver_cells < 1000 {
+            return invalid("solver_cells", "must be 0 or at least 1000");
         }
         let distances = [
             ("current_mixing_distance", self.current_mixing_distance),
@@ -562,7 +563,8 @@ pub(crate) enum Solver {
 
 /// Whether the climate of `graph` is solved on a coarser graph.
 fn coarse_solver(graph: &WorldGraph, config: &ClimateConfig) -> bool {
-    u64::from(graph.cell_count()) >= 2 * u64::from(config.solver_cells)
+    // Closer to the cell count, a second graph costs more than it saves.
+    config.solver_cells != 0 && u64::from(graph.cell_count()) >= 2 * u64::from(config.solver_cells)
 }
 
 /// Annual mean insolation of each cell, relative to the planet's mean.
