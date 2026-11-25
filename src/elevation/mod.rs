@@ -9,6 +9,7 @@ use rand_core::{Rng, SeedableRng};
 use rand_pcg::Pcg64;
 use serde::{Deserialize, Serialize};
 
+use crate::progress::{BuildStep, ElevationStep, Progress};
 use crate::tectonics::{MAX_OCTAVES, MAX_PARAMETER};
 use crate::{TectonicsLayer, WorldGraph, WorldgenError, quantile, seed};
 
@@ -205,6 +206,23 @@ impl ElevationLayer {
         config: &ElevationConfig,
         seed: u64,
     ) -> Result<Self, WorldgenError> {
+        Self::generate_with(graph, tectonics, config, seed, &mut Progress::none())
+    }
+
+    /// Number of steps [`Self::generate_with`] reports.
+    pub(crate) fn step_count(config: &ElevationConfig) -> u32 {
+        let erosion = config.erosion_iterations;
+        3 + if erosion > 0 { erosion + 1 } else { 0 }
+    }
+
+    /// [`Self::generate`], reporting its steps to `progress`.
+    pub(crate) fn generate_with(
+        graph: &WorldGraph,
+        tectonics: &TectonicsLayer,
+        config: &ElevationConfig,
+        seed: u64,
+        progress: &mut Progress,
+    ) -> Result<Self, WorldgenError> {
         config.validate()?;
         if tectonics.cell_plate().len() != graph.cell_count() as usize {
             return Err(WorldgenError::InvalidParameter {
@@ -213,7 +231,9 @@ impl ElevationLayer {
             });
         }
         let mut rng = Pcg64::seed_from_u64(seed::sub_seed(seed, seed::ELEVATION));
+        progress.step(BuildStep::Elevation(ElevationStep::Field));
         let mut raw = field::raw(graph, tectonics, config, rng.next_u32());
+        progress.step(BuildStep::Elevation(ElevationStep::Relaxation));
         field::relax(graph, &mut raw, config);
         field::add_extreme_detail(graph, &mut raw, config, rng.next_u32());
 
@@ -240,7 +260,8 @@ impl ElevationLayer {
                 }
             })
             .collect();
-        erosion::erode(graph, &mut cell_elevation, config, rng.next_u32());
+        erosion::erode(graph, &mut cell_elevation, config, rng.next_u32(), progress);
+        progress.step(BuildStep::Elevation(ElevationStep::Ocean));
         let cell_is_ocean =
             ocean::ocean(graph, tectonics, &cell_elevation, config.min_ocean_fraction);
         Ok(Self {

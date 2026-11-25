@@ -16,11 +16,12 @@ use std::error::Error;
 use std::fs::File;
 use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};
+use std::time::Instant;
 
 use glam::Vec3;
 use world_builder::{
-    BiomeConfig, CellId, Crust, DEFAULT_JITTER, GeneratedWorld, PlanetBuilder, Tessellation,
-    WorldGraph,
+    BiomeConfig, BuildEvent, CellId, Crust, DEFAULT_JITTER, GeneratedWorld, PlanetBuilder,
+    Tessellation, WorldGraph,
 };
 
 const LAYERS: [&str; 14] = [
@@ -77,7 +78,23 @@ fn main() -> Result<(), Box<dyn Error>> {
         }
     }
     let (tessellation, projection) = tessellation(&topology, cells)?;
-    let world = PlanetBuilder::new(tessellation, seed).build()?;
+    // Each step's time, printed when the next one starts.
+    let mut last: Option<(BuildEvent, Instant)> = None;
+    let mut report = |next: Option<BuildEvent>| {
+        if let Some((event, start)) = last.take() {
+            let (stage, step) = (event.stage_index, event.step_index);
+            let (stages, steps) = (event.stage_count, event.step_count);
+            eprintln!(
+                "stage {stage}/{stages} step {step}/{steps} {:?}: {:.3} s",
+                event.step,
+                start.elapsed().as_secs_f64()
+            );
+        }
+        last = next.map(|event| (event, Instant::now()));
+    };
+    let world =
+        PlanetBuilder::new(tessellation, seed).build_with_progress(|event| report(Some(event)))?;
+    report(None);
     std::fs::create_dir_all(&out)?;
     for layer in &layers {
         let colors = colors(&world, layer);

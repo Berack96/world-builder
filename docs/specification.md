@@ -151,6 +151,11 @@ impl PlanetBuilder {
     /// Validates the parameters and the mesh invariants: out-of-range values and degenerate
     /// meshes return an error instead of a broken world.
     pub fn build(self) -> Result<GeneratedWorld, WorldgenError>;
+    /// `build`, calling `on_event` as each step of each stage starts: a `BuildEvent` with the
+    /// stage and step (nested enums) and their 1-based position and count, known from the
+    /// configuration before the build.
+    pub fn build_with_progress(self, on_event: impl FnMut(BuildEvent))
+        -> Result<GeneratedWorld, WorldgenError>;
 }
 ```
 

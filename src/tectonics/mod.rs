@@ -10,6 +10,7 @@ use rand_core::SeedableRng;
 use rand_pcg::Pcg64;
 use serde::{Deserialize, Serialize};
 
+use crate::progress::{BuildStep, Progress, TectonicsStep};
 use crate::{CellId, Tessellation, WorldGraph, WorldgenError, seed};
 
 /// Upper bound of the numeric parameters: larger noise frequencies overflow the noise lattice.
@@ -178,10 +179,22 @@ impl TectonicsLayer {
         config: &TectonicsConfig,
         seed: u64,
     ) -> Result<Self, WorldgenError> {
+        Self::generate_with(graph, config, seed, &mut Progress::none())
+    }
+
+    /// [`Self::generate`], reporting its steps to `progress`.
+    pub(crate) fn generate_with(
+        graph: &WorldGraph,
+        config: &TectonicsConfig,
+        seed: u64,
+        progress: &mut Progress,
+    ) -> Result<Self, WorldgenError> {
         config.validate(graph.cell_count())?;
         let mut rng = Pcg64::seed_from_u64(seed::sub_seed(seed, seed::TECTONICS));
 
+        progress.step(BuildStep::Tectonics(TectonicsStep::Continents));
         let continentality = partition::continentality(graph, config, &mut rng);
+        progress.step(BuildStep::Tectonics(TectonicsStep::Plates));
         let cell_plate = partition::grow_plates(graph, config, &mut rng);
         let spherical = matches!(
             graph.tessellation(),
@@ -203,7 +216,9 @@ impl TectonicsLayer {
             )
         };
         let continental: Vec<bool> = continentality.iter().map(|&c| c > 0.0).collect();
+        progress.step(BuildStep::Tectonics(TectonicsStep::Boundaries));
         let margins = boundaries::classify(graph, config, &cell_plate, &motion, &continental);
+        progress.step(BuildStep::Tectonics(TectonicsStep::Uplift));
         let cell_uplift = uplift::uplift(graph, config, &cell_plate, &margins.sources);
 
         let (plate_euler_pole, plate_velocity) = match motion {

@@ -11,6 +11,7 @@ mod graph;
 mod hydrology;
 mod par;
 pub mod placement;
+mod progress;
 mod quantile;
 mod region;
 mod sample;
@@ -25,5 +26,9 @@ pub use elevation::{ElevationConfig, ElevationLayer};
 pub use error::WorldgenError;
 pub use graph::{CellId, DEFAULT_JITTER, EdgeId, Tessellation, WorldGraph};
 pub use hydrology::{HydrologyConfig, HydrologyLayer};
+pub use progress::{
+    BuildEvent, BuildStage, BuildStep, ClimateStep, ElevationStep, GraphStep, HydrologyStep,
+    RegionStep, TectonicsStep,
+};
 pub use region::{RegionConfig, RegionId, RegionLayer, Regions};
 pub use tectonics::{BoundaryKind, Crust, TectonicsConfig, TectonicsLayer};

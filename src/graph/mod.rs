@@ -14,6 +14,7 @@ use bergraph::{Graph, GraphBuilder, VertexId};
 use glam::{DVec2, DVec3, Vec3};
 use serde::{Deserialize, Serialize};
 
+use crate::progress::{BuildStep, GraphStep, Progress};
 use crate::{WorldgenError, par};
 
 /// Dense identifier of a cell (node of the dual graph).
@@ -200,6 +201,17 @@ impl WorldGraph {
         seed: u64,
         lloyd_iterations: Option<u32>,
     ) -> Result<Self, WorldgenError> {
+        Self::new_with(tessellation, seed, lloyd_iterations, &mut Progress::none())
+    }
+
+    /// [`Self::new`], reporting its steps to `progress`.
+    pub(crate) fn new_with(
+        tessellation: Tessellation,
+        seed: u64,
+        lloyd_iterations: Option<u32>,
+        progress: &mut Progress,
+    ) -> Result<Self, WorldgenError> {
+        progress.step(BuildStep::Graph(GraphStep::Mesh));
         let check_jitter = |jitter: f32| match (0.0..0.5).contains(&jitter) {
             true => Ok(f64::from(jitter)),
             false => Err(WorldgenError::InvalidParameter {
@@ -260,13 +272,17 @@ impl WorldGraph {
                         reason: "too many cells for u32 edge ids",
                     });
                 }
-                return Self::from_sphere(tessellation, quad::generate(side as u32));
+                return Self::from_sphere(progress, tessellation, quad::generate(side as u32));
             }
             Tessellation::VoronoiSphere { max_cells } => {
                 check_voronoi_cells(max_cells)?;
                 let (points, triangles) =
                     voronoi::sphere(max_cells, seed, lloyd_iterations.unwrap_or(1))?;
-                return Self::from_sphere(tessellation, dual::voronoi(points, &triangles)?);
+                return Self::from_sphere(
+                    progress,
+                    tessellation,
+                    dual::voronoi(points, &triangles)?,
+                );
             }
             Tessellation::PlanarHex {
                 max_cells,
@@ -286,7 +302,7 @@ impl WorldGraph {
                     seed,
                     lloyd(jitter),
                 )?;
-                return Self::from_flat(tessellation, mesh, flat::Surface::Plane);
+                return Self::from_flat(progress, tessellation, mesh, flat::Surface::Plane);
             }
             Tessellation::PlanarSquare {
                 max_cells,
@@ -295,7 +311,7 @@ impl WorldGraph {
                 let a = check_ratio("aspect_ratio", aspect_ratio)?;
                 let (columns, rows) = flat::grid_size(max_cells, a, 1, (2, 2))?;
                 let mesh = flat::square(columns, rows, a);
-                return Self::from_flat(tessellation, mesh, flat::Surface::Plane);
+                return Self::from_flat(progress, tessellation, mesh, flat::Surface::Plane);
             }
             Tessellation::TorusHex {
                 max_cells,
@@ -308,7 +324,7 @@ impl WorldGraph {
                 let period = DVec2::new(2.0 * a, 2.0);
                 let step = period / DVec2::new(columns as f64, rows as f64);
                 let mesh = flat::hex(columns, rows, step, period, jitter, seed, lloyd(jitter))?;
-                return Self::from_flat(tessellation, mesh, flat::Surface::Torus);
+                return Self::from_flat(progress, tessellation, mesh, flat::Surface::Torus);
             }
             Tessellation::RingHex {
                 max_cells,
@@ -337,7 +353,12 @@ impl WorldGraph {
                 let step = DVec2::new(side, 2.0 * y_max / (rows - 1) as f64);
                 let period = DVec2::new(core::f64::consts::TAU, 0.0);
                 let mesh = flat::hex(columns, rows, step, period, jitter, seed, lloyd(jitter))?;
-                return Self::from_flat(tessellation, mesh, flat::Surface::Ring { y_max });
+                return Self::from_flat(
+                    progress,
+                    tessellation,
+                    mesh,
+                    flat::Surface::Ring { y_max },
+                );
             }
             Tessellation::VoronoiPlane {
                 max_cells,
@@ -346,7 +367,7 @@ impl WorldGraph {
                 let a = check_ratio("aspect_ratio", aspect_ratio)?;
                 let half = DVec2::new(a, 1.0);
                 let mesh = voronoi_flat(max_cells, half, DVec2::ZERO)?;
-                return Self::from_flat(tessellation, mesh, flat::Surface::Plane);
+                return Self::from_flat(progress, tessellation, mesh, flat::Surface::Plane);
             }
             Tessellation::VoronoiTorus {
                 max_cells,
@@ -355,7 +376,7 @@ impl WorldGraph {
                 let a = check_ratio("aspect_ratio", aspect_ratio)?;
                 let half = DVec2::new(a, 1.0);
                 let mesh = voronoi_flat(max_cells, half, 2.0 * half)?;
-                return Self::from_flat(tessellation, mesh, flat::Surface::Torus);
+                return Self::from_flat(progress, tessellation, mesh, flat::Surface::Torus);
             }
             Tessellation::VoronoiRing {
                 max_cells,
@@ -367,7 +388,12 @@ impl WorldGraph {
                 let half = DVec2::new(core::f64::consts::PI, y_max);
                 let period = DVec2::new(core::f64::consts::TAU, 0.0);
                 let mesh = voronoi_flat(max_cells, half, period)?;
-                return Self::from_flat(tessellation, mesh, flat::Surface::Ring { y_max });
+                return Self::from_flat(
+                    progress,
+                    tessellation,
+                    mesh,
+                    flat::Surface::Ring { y_max },
+                );
             }
         };
         check_jitter(jitter)?;
@@ -388,11 +414,16 @@ impl WorldGraph {
         let lloyd_iterations = lloyd_iterations.unwrap_or(u32::from(jitter > 0.0));
         let (points, triangles) =
             goldberg::generate(frequency as u32, f64::from(jitter), seed, lloyd_iterations);
-        Self::from_sphere(tessellation, dual::voronoi(points, &triangles)?)
+        Self::from_sphere(progress, tessellation, dual::voronoi(points, &triangles)?)
     }
 
     /// Graph of a spherical mesh.
-    fn from_sphere(tessellation: Tessellation, mesh: dual::Mesh) -> Result<Self, WorldgenError> {
+    fn from_sphere(
+        progress: &mut Progress,
+        tessellation: Tessellation,
+        mesh: dual::Mesh,
+    ) -> Result<Self, WorldgenError> {
+        progress.step(BuildStep::Graph(GraphStep::Metrics));
         let dual::Mesh {
             points,
             corners: centers,
@@ -515,10 +546,12 @@ impl WorldGraph {
 
     /// Graph of a flat grid embedded in `surface`, renumbered along a Z-order curve.
     fn from_flat(
+        progress: &mut Progress,
         tessellation: Tessellation,
         mesh: flat::Flat,
         surface: flat::Surface,
     ) -> Result<Self, WorldgenError> {
+        progress.step(BuildStep::Graph(GraphStep::Metrics));
         let mesh = flat::z_order(mesh);
         let edges: Vec<_> = mesh
             .edges
