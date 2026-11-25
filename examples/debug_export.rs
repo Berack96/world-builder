@@ -1,7 +1,7 @@
 //! Debug exporter: runs the whole pipeline and writes one PNG map per layer (elevation, plates,
-//! crust, temperature, precipitation, humidity, wind, hydrology, regions of each kind) and, on request, an OBJ mesh
-//! with one layer as vertex colors, to inspect any topology in an image viewer or in a 3D
-//! viewer (e.g. Blender, MeshLab).
+//! crust, temperature, precipitation, humidity, wind, hydrology, biomes, regions of each kind)
+//! and, on request, an OBJ mesh with one layer as vertex colors, to inspect any topology in an
+//! image viewer or in a 3D viewer (e.g. Blender, MeshLab).
 //!
 //! ```text
 //! cargo run --release --example debug_export -- [--topology NAME] [--cells N] [--seed S]
@@ -19,10 +19,11 @@ use std::path::{Path, PathBuf};
 
 use glam::Vec3;
 use world_builder::{
-    CellId, Crust, DEFAULT_JITTER, GeneratedWorld, PlanetBuilder, Tessellation, WorldGraph,
+    BiomeConfig, CellId, Crust, DEFAULT_JITTER, GeneratedWorld, PlanetBuilder, Tessellation,
+    WorldGraph,
 };
 
-const LAYERS: [&str; 13] = [
+const LAYERS: [&str; 14] = [
     "elevation",
     "plates",
     "crust",
@@ -31,6 +32,7 @@ const LAYERS: [&str; 13] = [
     "humidity",
     "wind",
     "hydrology",
+    "biomes",
     "landmasses",
     "oceans",
     "ranges",
@@ -274,6 +276,32 @@ fn colors(world: &GeneratedWorld, layer: &str) -> Vec<[u8; 3]> {
                 } else {
                     let s = libm::powf(height[i].clamp(0.0, 1.0), 0.6);
                     [90.0 + 150.0 * s, 150.0 + 40.0 * s, 80.0 + 140.0 * s].map(|c| c as u8)
+                }
+            })
+        }
+        "biomes" => {
+            let table = BiomeConfig::default().biomes;
+            per_cell(&|i| {
+                let id = world.biomes.cell_biome()[i] as usize;
+                match table[id].name.as_str() {
+                    "sea ice" => [225, 235, 245],
+                    "deep ocean" => OCEAN,
+                    "shallow sea" => [70, 120, 190],
+                    "lake" => LAKE,
+                    "mountain" => [130, 115, 105],
+                    "ice" => [245, 248, 252],
+                    "tundra" => [165, 175, 160],
+                    "cold steppe" => [185, 180, 140],
+                    "taiga" => [60, 105, 85],
+                    "temperate desert" => [215, 200, 150],
+                    "grassland" => [150, 190, 95],
+                    "temperate forest" => [70, 140, 60],
+                    "temperate rainforest" => [40, 115, 70],
+                    "hot desert" => [235, 210, 140],
+                    "savanna" => [190, 185, 90],
+                    "tropical forest" => [55, 150, 45],
+                    "tropical rainforest" => [20, 110, 35],
+                    _ => hue(id as f32 * 0.618_034),
                 }
             })
         }
