@@ -2,9 +2,10 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::progress::Progress;
 use crate::{
-    BiomeLayer, ClimateLayer, ElevationLayer, HydrologyLayer, RegionLayer, TectonicsLayer,
-    Tessellation, WorldGraph, WorldgenConfig, WorldgenError,
+    BiomeLayer, BuildEvent, BuildStage, BuildStep, ClimateLayer, ElevationLayer, HydrologyLayer,
+    RegionLayer, TectonicsLayer, Tessellation, WorldGraph, WorldgenConfig, WorldgenError,
 };
 
 /// Complete output of the planet generation.
@@ -70,6 +71,19 @@ impl PlanetBuilder {
     /// is built where they do not depend on it, and any error of [`WorldGraph::new`] or of a
     /// stage.
     pub fn build(self) -> Result<GeneratedWorld, WorldgenError> {
+        self.build_with_progress(|_| {})
+    }
+
+    /// [`Self::build`], calling `on_event` as each step of each stage starts, in build order;
+    /// each event carries the position and count of its stage and step.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::build`].
+    pub fn build_with_progress(
+        self,
+        mut on_event: impl FnMut(BuildEvent),
+    ) -> Result<GeneratedWorld, WorldgenError> {
         let Self {
             seed,
             tessellation,
@@ -81,17 +95,56 @@ impl PlanetBuilder {
         config.hydrology.validate()?;
         config.biomes.validate()?;
         config.regions.validate()?;
-        let graph = WorldGraph::new(tessellation, seed, lloyd_iterations)?;
-        let tectonics = TectonicsLayer::generate(&graph, &config.tectonics, seed)?;
-        let elevation = ElevationLayer::generate(&graph, &tectonics, &config.elevation, seed)?;
-        let (mut climate, air) =
-            ClimateLayer::generate_with_air(&graph, &elevation, &config.climate, seed)?;
-        let hydrology = HydrologyLayer::generate(&graph, &elevation, &climate, &config.hydrology)?;
+        let graph = WorldGraph::new_with(
+            tessellation,
+            seed,
+            lloyd_iterations,
+            &mut Progress::new(&mut on_event, BuildStage::Graph, 2),
+        )?;
+        let tectonics = TectonicsLayer::generate_with(
+            &graph,
+            &config.tectonics,
+            seed,
+            &mut Progress::new(&mut on_event, BuildStage::Tectonics, 4),
+        )?;
+        let elevation = ElevationLayer::generate_with(
+            &graph,
+            &tectonics,
+            &config.elevation,
+            seed,
+            &mut Progress::new(
+                &mut on_event,
+                BuildStage::Elevation,
+                ElevationLayer::step_count(&config.elevation),
+            ),
+        )?;
+        let (mut climate, air) = ClimateLayer::generate_with_air(
+            &graph,
+            &elevation,
+            &config.climate,
+            seed,
+            &mut Progress::new(&mut on_event, BuildStage::Climate, 4),
+        )?;
+        let hydrology = HydrologyLayer::generate_with(
+            &graph,
+            &elevation,
+            &climate,
+            &config.hydrology,
+            &mut Progress::new(&mut on_event, BuildStage::Hydrology, 6),
+        )?;
+        Progress::new(&mut on_event, BuildStage::ClimateUpdate, 1).step(BuildStep::ClimateUpdate);
         climate.update_with_air(&graph, &elevation, &hydrology, &config.climate, Some(&air))?;
+        Progress::new(&mut on_event, BuildStage::Biomes, 1).step(BuildStep::Biomes);
         let biomes =
             BiomeLayer::generate(&graph, &elevation, &climate, &hydrology, &config.biomes)?;
-        let regions =
-            RegionLayer::generate(&graph, &elevation, &hydrology, &biomes, &config.regions)?;
+        let regions = RegionLayer::generate_with(
+            &graph,
+            &elevation,
+            &hydrology,
+            &biomes,
+            &config.regions,
+            &mut Progress::new(&mut on_event, BuildStage::Regions, 4),
+        )?;
         Ok(GeneratedWorld {
             seed,
             graph,

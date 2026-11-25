@@ -4,6 +4,7 @@
 use bergraph::graph_visit::ConnectedComponents;
 use serde::{Deserialize, Serialize};
 
+use crate::progress::{BuildStep, Progress, RegionStep};
 use crate::{BiomeLayer, CellId, ElevationLayer, HydrologyLayer, WorldGraph, WorldgenError};
 
 /// Dense identifier of a region within one kind, numbered in order of its lowest cell id.
@@ -147,6 +148,25 @@ impl RegionLayer {
         biomes: &BiomeLayer,
         config: &RegionConfig,
     ) -> Result<Self, WorldgenError> {
+        Self::generate_with(
+            graph,
+            elevation,
+            hydrology,
+            biomes,
+            config,
+            &mut Progress::none(),
+        )
+    }
+
+    /// [`Self::generate`], reporting its four steps to `progress`.
+    pub(crate) fn generate_with(
+        graph: &WorldGraph,
+        elevation: &ElevationLayer,
+        hydrology: &HydrologyLayer,
+        biomes: &BiomeLayer,
+        config: &RegionConfig,
+        progress: &mut Progress,
+    ) -> Result<Self, WorldgenError> {
         config.validate()?;
         let n = graph.cell_count() as usize;
         if [
@@ -168,12 +188,21 @@ impl RegionLayer {
         let biome = biomes.cell_biome();
         let mountain =
             |i: usize| !ocean[i] && lake[i].is_none() && height[i] >= config.mountain_elevation;
+        progress.step(BuildStep::Regions(RegionStep::Masses));
+        let landmasses = Regions::components(graph, |i| !ocean[i], |_, _| true);
+        let oceans = Regions::components(graph, |i| ocean[i], |_, _| true);
+        progress.step(BuildStep::Regions(RegionStep::Ranges));
+        let mountain_ranges = Regions::components(graph, mountain, |_, _| true);
+        progress.step(BuildStep::Regions(RegionStep::Basins));
+        let drainage_basins = Regions::from_keys(graph, &outlets(graph, ocean, hydrology));
+        progress.step(BuildStep::Regions(RegionStep::BiomeAreas));
+        let biome_areas = Regions::components(graph, |_| true, |i, j| biome[i] == biome[j]);
         Ok(Self {
-            landmasses: Regions::components(graph, |i| !ocean[i], |_, _| true),
-            oceans: Regions::components(graph, |i| ocean[i], |_, _| true),
-            mountain_ranges: Regions::components(graph, mountain, |_, _| true),
-            drainage_basins: Regions::from_keys(graph, &outlets(graph, ocean, hydrology)),
-            biome_areas: Regions::components(graph, |_| true, |i, j| biome[i] == biome[j]),
+            landmasses,
+            oceans,
+            mountain_ranges,
+            drainage_basins,
+            biome_areas,
         })
     }
 

@@ -1,9 +1,9 @@
 //! The builder runs the same pipeline as the stages called one by one.
 
 use world_builder::{
-    BiomeLayer, ClimateLayer, DEFAULT_JITTER, ElevationLayer, GeneratedWorld, HydrologyLayer,
-    PlanetBuilder, RegionLayer, TectonicsLayer, Tessellation, WorldGraph, WorldgenConfig,
-    WorldgenError,
+    BiomeLayer, BuildEvent, BuildStage, BuildStep, ClimateLayer, DEFAULT_JITTER, ElevationLayer,
+    ElevationStep, GeneratedWorld, HydrologyLayer, PlanetBuilder, RegionLayer, TectonicsLayer,
+    Tessellation, WorldGraph, WorldgenConfig, WorldgenError,
 };
 
 const TESSELLATION: Tessellation = Tessellation::GoldbergSphere {
@@ -48,6 +48,44 @@ fn builder_matches_the_stages_one_by_one() {
         serde_json::to_string(&world).unwrap(),
         serde_json::to_string(&expected).unwrap()
     );
+}
+
+#[test]
+fn progress_counts_every_step_in_order_without_changing_the_world() {
+    for erosion_iterations in [0, 3] {
+        let mut config = WorldgenConfig::default();
+        config.elevation.erosion_iterations = erosion_iterations;
+        let builder = PlanetBuilder::new(TESSELLATION, 3).with_config(config);
+        let mut events: Vec<BuildEvent> = Vec::new();
+        let world = builder
+            .clone()
+            .build_with_progress(|event| events.push(event))
+            .unwrap();
+        assert_eq!(
+            serde_json::to_string(&world).unwrap(),
+            serde_json::to_string(&builder.build().unwrap()).unwrap()
+        );
+        let mut stage_index = 0;
+        for (k, event) in events.iter().enumerate() {
+            assert_eq!(event.stage_count, 8);
+            if event.step_index == 1 {
+                stage_index += 1;
+            } else {
+                assert_eq!(event.step_index, events[k - 1].step_index + 1);
+                assert_eq!(event.stage, events[k - 1].stage);
+            }
+            assert_eq!(event.stage_index, stage_index);
+            let last = events.get(k + 1).is_none_or(|next| next.step_index == 1);
+            assert_eq!(last, event.step_index == event.step_count);
+        }
+        assert_eq!(stage_index, 8);
+        assert_eq!(events.last().unwrap().stage, BuildStage::Regions);
+        let erosion_steps = events
+            .iter()
+            .filter(|e| matches!(e.step, BuildStep::Elevation(ElevationStep::Erosion(_))))
+            .count();
+        assert_eq!(erosion_steps, erosion_iterations as usize);
+    }
 }
 
 #[test]

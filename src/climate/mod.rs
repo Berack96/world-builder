@@ -15,6 +15,7 @@ use rand_core::{Rng, SeedableRng};
 use rand_pcg::Pcg64;
 use serde::{Deserialize, Serialize};
 
+use crate::progress::{BuildStep, ClimateStep, Progress};
 use crate::tectonics::MAX_PARAMETER;
 use crate::{CellId, ElevationLayer, HydrologyLayer, WorldGraph, WorldgenError, par, seed};
 
@@ -187,16 +188,18 @@ impl ClimateLayer {
         config: &ClimateConfig,
         seed: u64,
     ) -> Result<Self, WorldgenError> {
-        Self::generate_with_air(graph, elevation, config, seed).map(|(climate, _)| climate)
+        Self::generate_with_air(graph, elevation, config, seed, &mut Progress::none())
+            .map(|(climate, _)| climate)
     }
 
     /// [`Self::generate`], also returning the air transport, which [`Self::update_with_air`]
-    /// reuses.
+    /// reuses, and reporting its four steps to `progress`.
     pub(crate) fn generate_with_air(
         graph: &WorldGraph,
         elevation: &ElevationLayer,
         config: &ClimateConfig,
         seed: u64,
+        progress: &mut Progress,
     ) -> Result<(Self, Transport), WorldgenError> {
         config.validate()?;
         if elevation.cell_elevation().len() != graph.cell_count() as usize {
@@ -226,7 +229,9 @@ impl ClimateLayer {
 
         // One step, not a fixed point: the land-sea contrast comes from a first temperature
         // pass on the prevailing winds.
+        progress.step(BuildStep::Climate(ClimateStep::Winds));
         let prevailing = wind::winds(graph, config, &latitude, &land_height);
+        progress.step(BuildStep::Climate(ClimateStep::ThermalWinds));
         let cell_wind = if config.thermal_wind_strength > 0.0 && range != 0.0 {
             let first_current = current::currents(graph, &latitude, &prevailing, is_ocean);
             let (first_air, first_water) = par::join(
@@ -249,6 +254,7 @@ impl ClimateLayer {
             prevailing
         };
 
+        progress.step(BuildStep::Climate(ClimateStep::Temperature));
         let cell_current = current::currents(graph, &latitude, &cell_wind, is_ocean);
         let (air, water) = par::join(
             || Transport::new(graph, &cell_wind),
@@ -268,6 +274,7 @@ impl ClimateLayer {
                 * season::seasonal_swing(f64::from(latitude[i]), tilt) as f32
                 * (1.0 - config.ocean_seasonal_damping * marine[i])
         });
+        progress.step(BuildStep::Climate(ClimateStep::Moisture));
         let moisture = humidity::moisture(
             graph,
             config,

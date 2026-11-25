@@ -9,6 +9,7 @@ use rand_core::{Rng, SeedableRng};
 use rand_pcg::Pcg64;
 
 use super::ElevationConfig;
+use crate::progress::{BuildStep, ElevationStep, Progress};
 use crate::{CellId, WorldGraph, par};
 
 /// Uplift per iteration as a fraction of the original height. Only its ratio to the erosion
@@ -34,9 +35,18 @@ pub(super) fn erode(
     elevation: &mut [f32],
     config: &ElevationConfig,
     seed: u32,
+    progress: &mut Progress,
 ) {
     let n = elevation.len();
-    if config.erosion_iterations == 0 || !elevation.iter().any(|&h| h > 0.0) {
+    if config.erosion_iterations == 0 {
+        return;
+    }
+    if !elevation.iter().any(|&h| h > 0.0) {
+        // Nothing to erode: the steps still report, so their count holds.
+        for iteration in 0..config.erosion_iterations {
+            progress.step(BuildStep::Elevation(ElevationStep::Erosion(iteration)));
+        }
+        progress.step(BuildStep::Elevation(ElevationStep::Valleys));
         return;
     }
     let original = elevation.to_vec();
@@ -79,6 +89,7 @@ pub(super) fn erode(
         .collect();
     let mut drained = Vec::new();
     for iteration in 0..config.erosion_iterations {
+        progress.step(BuildStep::Elevation(ElevationStep::Erosion(iteration)));
         if iteration == 0 {
             // A Priority-Flood drains the original depressions through their spill points,
             // over the land and the sea cells on the coast: the others flood nothing.
@@ -148,6 +159,7 @@ pub(super) fn erode(
         }
     }
 
+    progress.step(BuildStep::Elevation(ElevationStep::Valleys));
     // Valleys deepen with the logarithm of the drained area and the square of the height, so
     // ranges are dissected and lowlands barely touched.
     elevation.copy_from_slice(&original);

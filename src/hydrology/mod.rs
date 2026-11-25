@@ -11,6 +11,7 @@ mod smooth;
 use bergraph::graph_visit::ConnectedComponents;
 use serde::{Deserialize, Serialize};
 
+use crate::progress::{BuildStep, HydrologyStep, Progress};
 use crate::tectonics::MAX_PARAMETER;
 use crate::{CellId, ClimateLayer, EdgeId, ElevationLayer, WorldGraph, WorldgenError};
 
@@ -139,6 +140,17 @@ impl HydrologyLayer {
         climate: &ClimateLayer,
         config: &HydrologyConfig,
     ) -> Result<Self, WorldgenError> {
+        Self::generate_with(graph, elevation, climate, config, &mut Progress::none())
+    }
+
+    /// [`Self::generate`], reporting its six steps to `progress`.
+    pub(crate) fn generate_with(
+        graph: &WorldGraph,
+        elevation: &ElevationLayer,
+        climate: &ClimateLayer,
+        config: &HydrologyConfig,
+        progress: &mut Progress,
+    ) -> Result<Self, WorldgenError> {
         config.validate()?;
         let n = graph.cell_count() as usize;
         if elevation.cell_elevation().len() != n {
@@ -195,8 +207,11 @@ impl HydrologyLayer {
         };
 
         let mut cell_elevation = elevation.cell_elevation().to_vec();
+        progress.step(BuildStep::Hydrology(HydrologyStep::Drainage(0)));
         let first = flood::drain(graph, &cell_elevation, &water, None);
+        progress.step(BuildStep::Hydrology(HydrologyStep::Carving));
         carve::carve(&mut cell_elevation, &first, is_ocean, config.carve_max_drop);
+        progress.step(BuildStep::Hydrology(HydrologyStep::Drainage(1)));
         let drainage = flood::drain(graph, &cell_elevation, &water, Some(&first));
         let edges = graph.edge_distance();
         let mean_edge = edges.iter().map(|&d| f64::from(d)).sum::<f64>() / edges.len() as f64;
@@ -205,8 +220,11 @@ impl HydrologyLayer {
             config.smoothing_distance * mean_edge as f32,
             config.smoothing_distance,
         );
+        progress.step(BuildStep::Hydrology(HydrologyStep::Smoothing));
         smooth::smooth(graph, &mut cell_elevation, &drainage, is_ocean, smoothing);
+        progress.step(BuildStep::Hydrology(HydrologyStep::Drainage(2)));
         let mut drainage = flood::drain(graph, &cell_elevation, &water, Some(&drainage));
+        progress.step(BuildStep::Hydrology(HydrologyStep::Network));
         chain::straighten(graph, &mut cell_elevation, &mut drainage, is_ocean);
         Ok(Self::finish(graph, cell_elevation, drainage, &water))
     }
