@@ -20,7 +20,7 @@ mod tectonics;
 pub use biome::{Biome, BiomeConfig, BiomeLayer, Surface};
 pub use builder::{GeneratedWorld, PlanetBuilder};
 pub use climate::{ClimateConfig, ClimateLayer};
-pub use config::WorldgenConfig;
+pub use config::{WorldPreset, WorldgenConfig};
 pub use elevation::{ElevationConfig, ElevationLayer};
 pub use error::WorldgenError;
 pub use graph::{CellId, DEFAULT_JITTER, EdgeId, Tessellation, WorldGraph};
