@@ -35,38 +35,9 @@ pub(super) fn moisture(
     transport: &Transport,
     previous: Option<&[f32]>,
 ) -> Result<Moisture, WorldgenError> {
-    let (low, high) = temperature
-        .iter()
-        .fold((f32::INFINITY, f32::NEG_INFINITY), |(lo, hi), &t| {
-            (lo.min(t), hi.max(t))
-        });
-    let capacity: Vec<f32> = temperature
-        .iter()
-        .map(|&t| {
-            let normalized = if high > low {
-                (t - low) / (high - low)
-            } else {
-                1.0
-            };
-            libm::powf(normalized, CAPACITY_GAMMA) * (1.0 - CAPACITY_FLOOR) + CAPACITY_FLOOR
-        })
-        .collect();
+    let capacity = capacity(temperature);
+    let rain = rain(graph, config, land_height, is_ocean, wind);
     let areas = graph.cell_area();
-    let rain = par::map(capacity.len(), |i| {
-        let mut rain = 1.0 / config.rain_distance;
-        if !is_ocean[i] {
-            // Finite volume gradient of the relief, from the shared sides.
-            let mut gradient = Vec3::ZERO;
-            for (edge, j) in graph.neighbors(CellId(i as u32)) {
-                gradient += graph.edge_direction()[edge.id()]
-                    * (graph.edge_shared_length()[edge.id()]
-                        * 0.5
-                        * (land_height[j.0 as usize] - land_height[i]));
-            }
-            rain += config.rain_shadow_strength * wind[i].dot(gradient / areas[i]).max(0.0);
-        }
-        rain
-    });
     let exchange = config.evaporation_rate;
     // The sweeps start from the previous humidity, if any: it is already close. Otherwise
     // the ocean starts at the balance it would reach with the same humidity flowing in.
@@ -104,15 +75,84 @@ pub(super) fn moisture(
             free
         }
     })?;
+    Ok(balance(config, humidity, &rain, &capacity))
+}
+
+/// Precipitation and evaporation of `humidity`, computed cell by cell with the rain and
+/// capacity of [`moisture`], for a humidity carried on another graph.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn local(
+    graph: &WorldGraph,
+    config: &ClimateConfig,
+    temperature: &[f32],
+    land_height: &[f32],
+    is_ocean: &[bool],
+    wind: &[Vec3],
+    humidity: Vec<f32>,
+) -> Moisture {
+    let rain = rain(graph, config, land_height, is_ocean, wind);
+    balance(config, humidity, &rain, &capacity(temperature))
+}
+
+/// Moisture capacity of the air at each temperature, between the extremes of `temperature`.
+fn capacity(temperature: &[f32]) -> Vec<f32> {
+    let (low, high) = temperature
+        .iter()
+        .fold((f32::INFINITY, f32::NEG_INFINITY), |(lo, hi), &t| {
+            (lo.min(t), hi.max(t))
+        });
+    temperature
+        .iter()
+        .map(|&t| {
+            let normalized = if high > low {
+                (t - low) / (high - low)
+            } else {
+                1.0
+            };
+            libm::powf(normalized, CAPACITY_GAMMA) * (1.0 - CAPACITY_FLOOR) + CAPACITY_FLOOR
+        })
+        .collect()
+}
+
+/// Rate at which the air rains out its humidity: over `rain_distance`, plus the orographic
+/// rain where the wind climbs over land.
+fn rain(
+    graph: &WorldGraph,
+    config: &ClimateConfig,
+    land_height: &[f32],
+    is_ocean: &[bool],
+    wind: &[Vec3],
+) -> Vec<f32> {
+    let areas = graph.cell_area();
+    par::map(is_ocean.len(), |i| {
+        let mut rain = 1.0 / config.rain_distance;
+        if !is_ocean[i] {
+            // Finite volume gradient of the relief, from the shared sides.
+            let mut gradient = Vec3::ZERO;
+            for (edge, j) in graph.neighbors(CellId(i as u32)) {
+                gradient += graph.edge_direction()[edge.id()]
+                    * (graph.edge_shared_length()[edge.id()]
+                        * 0.5
+                        * (land_height[j.0 as usize] - land_height[i]));
+            }
+            rain += config.rain_shadow_strength * wind[i].dot(gradient / areas[i]).max(0.0);
+        }
+        rain
+    })
+}
+
+/// Precipitation and evaporation of `humidity`.
+fn balance(config: &ClimateConfig, humidity: Vec<f32>, rain: &[f32], capacity: &[f32]) -> Moisture {
+    let exchange = config.evaporation_rate;
     let precipitation = (0..humidity.len())
         .map(|i| rain[i] * humidity[i] + exchange * (humidity[i] - capacity[i]).max(0.0))
         .collect();
     let evaporation = (0..humidity.len())
         .map(|i| exchange * (capacity[i] - humidity[i]).max(0.0))
         .collect();
-    Ok(Moisture {
+    Moisture {
         humidity,
         precipitation,
         evaporation,
-    })
+    }
 }

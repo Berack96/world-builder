@@ -4,7 +4,7 @@
 use noise::{Fbm, MultiFractal, OpenSimplex};
 
 use super::{ClimateConfig, Transport};
-use crate::sample::NoiseDomain;
+use crate::sample::{NoiseDomain, highest_frequency};
 use crate::{WorldGraph, WorldgenError, par};
 
 /// Sea-level temperature of each cell from its latitude plus fractal noise, in °C.
@@ -17,9 +17,9 @@ pub(super) fn sea_level(
     let range = config.temperature_equator - config.temperature_pole;
     // Octaves past the fourth add hundredths of a degree.
     let noise = Fbm::<OpenSimplex>::new(noise_seed).set_octaves(4);
-    let domain = NoiseDomain::new(graph);
+    let detail = NoiseDomain::new(graph).field(graph, &noise, 1.0, highest_frequency(&noise));
     par::map(latitude.len(), |i| {
-        let detail = domain.get(&noise, graph.cell_position()[i], 1.0) as f32;
+        let detail = detail[i];
         config.temperature_pole
             + range * (libm::cosf(latitude[i]).clamp(0.0, 1.0) + config.temperature_noise * detail)
     })

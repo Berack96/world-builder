@@ -113,6 +113,24 @@ pub enum Tessellation {
     },
 }
 
+impl Tessellation {
+    /// Sets the cell budget, keeping the other parameters.
+    pub(crate) fn set_max_cells(&mut self, cells: usize) {
+        match self {
+            Self::GoldbergSphere { max_cells, .. }
+            | Self::QuadSphere { max_cells }
+            | Self::PlanarHex { max_cells, .. }
+            | Self::PlanarSquare { max_cells, .. }
+            | Self::TorusHex { max_cells, .. }
+            | Self::RingHex { max_cells, .. }
+            | Self::VoronoiSphere { max_cells }
+            | Self::VoronoiPlane { max_cells, .. }
+            | Self::VoronoiTorus { max_cells, .. }
+            | Self::VoronoiRing { max_cells, .. } => *max_cells = cells,
+        }
+    }
+}
+
 /// Metric and geometric graph of the world surface (SoA + CSR layout). Cell fields are indexed
 /// by [`CellId`], edge fields by [`EdgeId::id`].
 #[derive(Debug, Clone, Serialize, Deserialize)]
