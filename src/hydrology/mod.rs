@@ -195,14 +195,9 @@ impl HydrologyLayer {
         };
 
         let mut cell_elevation = elevation.cell_elevation().to_vec();
-        let drainage = flood::drain(graph, &cell_elevation, &water);
-        carve::carve(
-            &mut cell_elevation,
-            &drainage,
-            is_ocean,
-            config.carve_max_drop,
-        );
-        let drainage = flood::drain(graph, &cell_elevation, &water);
+        let first = flood::drain(graph, &cell_elevation, &water, None);
+        carve::carve(&mut cell_elevation, &first, is_ocean, config.carve_max_drop);
+        let drainage = flood::drain(graph, &cell_elevation, &water, Some(&first));
         let edges = graph.edge_distance();
         let mean_edge = edges.iter().map(|&d| f64::from(d)).sum::<f64>() / edges.len() as f64;
         let smoothing = (
@@ -211,7 +206,7 @@ impl HydrologyLayer {
             config.smoothing_distance,
         );
         smooth::smooth(graph, &mut cell_elevation, &drainage, is_ocean, smoothing);
-        let mut drainage = flood::drain(graph, &cell_elevation, &water);
+        let mut drainage = flood::drain(graph, &cell_elevation, &water, Some(&drainage));
         chain::straighten(graph, &mut cell_elevation, &mut drainage, is_ocean);
         Ok(Self::finish(graph, cell_elevation, drainage, &water))
     }
