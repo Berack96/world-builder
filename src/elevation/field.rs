@@ -5,7 +5,7 @@ use noise::{Fbm, MultiFractal, OpenSimplex};
 
 use super::ElevationConfig;
 use crate::placement::distance_from;
-use crate::sample::NoiseDomain;
+use crate::sample::{NoiseDomain, highest_frequency};
 use crate::{CellId, TectonicsLayer, WorldGraph, par, quantile};
 
 fn smoothstep(edge0: f32, edge1: f32, x: f32) -> f32 {
@@ -32,11 +32,11 @@ pub(super) fn raw(
         .set_persistence(f64::from(config.noise_persistence))
         .set_lacunarity(f64::from(config.noise_lacunarity));
     let shelf = config.shelf_width;
-    let domain = NoiseDomain::new(graph);
+    let detail = NoiseDomain::new(graph).field(graph, &noise, 1.0, highest_frequency(&noise));
     let (continentality, uplift) = (tectonics.cell_continentality(), tectonics.cell_uplift());
     let mut raw = par::map(continentality.len(), |i| {
         let base = config.continental_freeboard * smoothstep(-shelf, shelf, continentality[i]);
-        let detail = domain.get(&noise, graph.cell_position()[i], 1.0) as f32;
+        let detail = detail[i];
         let weight = config.noise_weight / (1.0 + config.tectonic_dominance * uplift[i].abs());
         base + uplift[i] + weight * detail
     });
