@@ -118,7 +118,7 @@ impl PlanetBuilder {
                 ElevationLayer::step_count(&config.elevation),
             ),
         )?;
-        let (mut climate, solver) = ClimateLayer::generate_with_air(
+        let (mut climate, solver) = ClimateLayer::generate_with_solver(
             &graph,
             &elevation,
             &config.climate,
@@ -133,7 +133,7 @@ impl PlanetBuilder {
             &mut Progress::new(&mut on_event, BuildStage::Hydrology, 6),
         )?;
         Progress::new(&mut on_event, BuildStage::ClimateUpdate, 1).step(BuildStep::ClimateUpdate);
-        climate.update_with_air(
+        climate.update_with_solver(
             &graph,
             &elevation,
             &hydrology,

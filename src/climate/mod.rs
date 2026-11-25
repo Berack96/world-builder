@@ -199,13 +199,13 @@ impl ClimateLayer {
         config: &ClimateConfig,
         seed: u64,
     ) -> Result<Self, WorldgenError> {
-        Self::generate_with_air(graph, elevation, config, seed, &mut Progress::none())
+        Self::generate_with_solver(graph, elevation, config, seed, &mut Progress::none())
             .map(|(climate, _)| climate)
     }
 
-    /// [`Self::generate`], also returning the solver [`Self::update_with_air`] reuses, and
+    /// [`Self::generate`], also returning the solver [`Self::update_with_solver`] reuses, and
     /// reporting its four steps to `progress`.
-    pub(crate) fn generate_with_air(
+    pub(crate) fn generate_with_solver(
         graph: &WorldGraph,
         elevation: &ElevationLayer,
         config: &ClimateConfig,
@@ -406,12 +406,12 @@ impl ClimateLayer {
         hydrology: &HydrologyLayer,
         config: &ClimateConfig,
     ) -> Result<(), WorldgenError> {
-        self.update_with_air(graph, elevation, hydrology, config, None)
+        self.update_with_solver(graph, elevation, hydrology, config, None)
     }
 
-    /// [`Self::update`] with the air transport [`Self::generate_with_air`] returned, or a new
-    /// one when `None`.
-    pub(crate) fn update_with_air(
+    /// [`Self::update`] with the solver [`Self::generate_with_solver`] returned, or a new one
+    /// when `None`.
+    pub(crate) fn update_with_solver(
         &mut self,
         graph: &WorldGraph,
         elevation: &ElevationLayer,
@@ -552,7 +552,7 @@ impl ClimateLayer {
     }
 }
 
-/// What [`ClimateLayer::update_with_air`] reuses from [`ClimateLayer::generate_with_air`]:
+/// What [`ClimateLayer::update_with_solver`] reuses from [`ClimateLayer::generate_with_solver`]:
 /// the air transport of the graph, or the coarser graph the climate is solved on with the
 /// weights that carry its values back, which keep land and ocean apart.
 pub(crate) enum Solver {
