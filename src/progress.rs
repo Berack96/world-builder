@@ -68,7 +68,7 @@ pub enum ElevationStep {
 pub enum ClimateStep {
     /// Prevailing winds and ocean currents.
     Winds,
-    /// Sea temperatures, first temperature pass and thermal winds.
+    /// Sea temperatures and thermal winds.
     ThermalWinds,
     /// Temperatures.
     Temperature,
