@@ -23,6 +23,8 @@ pub(super) struct Drainage {
     pub(super) visible: Vec<bool>,
     /// Spill cell and lowest elevation of each depression that is not a lake.
     pub(super) spurious: Vec<(u32, f32)>,
+    /// Number of lakes with no outlet, numbered before the overflowing ones.
+    pub(super) endorheic: usize,
 }
 
 /// What the water balance makes of a depression.
@@ -34,12 +36,25 @@ enum Fate {
 
 /// Floods `elevation` from the ocean (the lowest cell, as a lake, when there is none) and
 /// decides each depression by its water balance. Endorheic lakes become sinks and the flood is
-/// repeated, since the cells around them now drain into them, until no new one appears.
-pub(super) fn drain(graph: &WorldGraph, elevation: &[f32], water: &Water) -> Drainage {
+/// repeated, since the cells around them now drain into them, until no new one appears. The
+/// lakes with no outlet of `previous`, a drainage of nearly the same terrain, start as sinks.
+pub(super) fn drain(
+    graph: &WorldGraph,
+    elevation: &[f32],
+    water: &Water,
+    previous: Option<&Drainage>,
+) -> Drainage {
     let n = elevation.len();
     let mut lake = vec![NONE; n];
     let mut lake_level = Vec::new();
-    if !water.is_ocean.contains(&true) {
+    if let Some(previous) = previous {
+        for (l, p) in lake.iter_mut().zip(&previous.lake) {
+            if (*p as usize) < previous.endorheic {
+                *l = *p;
+            }
+        }
+        lake_level.extend_from_slice(&previous.lake_level[..previous.endorheic]);
+    } else if !water.is_ocean.contains(&true) {
         let lowest = (0..n as u32)
             .min_by(|&a, &b| {
                 elevation[a as usize]
@@ -183,6 +198,7 @@ pub(super) fn drain(graph: &WorldGraph, elevation: &[f32], water: &Water) -> Dra
         if new_lakes {
             continue;
         }
+        let endorheic = lake_level.len();
         let mut spurious = Vec::new();
         for (cells, fate) in members.iter().zip(&fates) {
             if let Fate::Overflowing = fate {
@@ -204,6 +220,7 @@ pub(super) fn drain(graph: &WorldGraph, elevation: &[f32], water: &Water) -> Dra
             lake_level,
             visible,
             spurious,
+            endorheic,
         };
     }
 }
