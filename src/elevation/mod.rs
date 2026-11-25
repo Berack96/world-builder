@@ -102,7 +102,7 @@ impl Default for ElevationConfig {
             outlier_clip_fraction: 0.005,
             relief_span: 0.8,
             min_ocean_fraction: 0.05,
-            erosion_iterations: 20,
+            erosion_iterations: 10,
             erosion_uplift_noise: 0.8,
             valley_depth: 0.6,
             sediment_capacity: 0.3,
