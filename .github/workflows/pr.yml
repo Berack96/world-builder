@@ -26,6 +26,39 @@ jobs:
         mise run lint
         mise run test
 
+  # Golden hashes must match bit for bit on every platform.
+  platforms:
+    name: Golden hashes
+    if: ${{ !github.event.pull_request.draft }}
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: jdx/mise-action@v2
+      - run: cargo test --release --test determinism
+      - run: cargo test --release --test determinism --features parallel
+
+  wasm:
+    name: Golden hashes (WASM)
+    if: ${{ !github.event.pull_request.draft }}
+    permissions:
+      contents: read
+    runs-on: ubuntu-latest
+    env:
+      CARGO_TARGET_WASM32_WASIP1_RUNNER: wasmtime
+    steps:
+      - uses: actions/checkout@v4
+      - uses: jdx/mise-action@v2
+      - uses: bytecodealliance/actions/wasmtime/setup@v1
+      - run: rustup target add wasm32-wasip1
+      # Threads are not available on wasip1: no `parallel` feature.
+      - run: cargo test --release --target wasm32-wasip1 --test determinism
+
   security:
     name: Security
     if: ${{ !github.event.pull_request.draft }}

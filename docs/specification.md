@@ -350,7 +350,7 @@ Phases 1-5 build the whole pipeline on `GoldbergSphere`, the topology CivGame al
 * [x] Implement `PlanetBuilder` and `GeneratedWorld` (§2), running every stage in order.
 * [x] Implement `placement.rs` (graph Poisson-disk sampling, neighborhood queries, cell scoring).
 * [x] Implement a standalone debug exporter (`examples/debug_export.rs`: one PNG map per layer and an `.obj` with vertex colors, to inspect plates, elevation, rivers, winds and biomes on every topology).
-* [ ] Add *golden hash* determinism tests, run with and without the `parallel` feature and on the CI platforms (including WASM), checking that the hashes match; extended to every topology added in Phase 6.
+* [x] Add *golden hash* determinism tests, run with and without the `parallel` feature and on the CI platforms (including WASM), checking that the hashes match; extended to every topology added in Phase 6.
 * [x] Add performance benchmarks, single-threaded and with `parallel`; extended to every topology added in Phase 6 (`benches/stages.rs`).
 
 ### Phase 6: Other Topologies
