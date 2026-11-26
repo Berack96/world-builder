@@ -20,7 +20,7 @@ The goal is a standalone Rust crate, `world-builder`, that generates complete pl
 
 5. **Bit-for-Bit Determinism:** Given the same `seed` and configuration, the library must produce exactly the same result on every platform (Windows, Linux, macOS, WASM), with or without parallelism. This requires the rules of §6.4.
 
-6. **Speed and Optional Parallelism:** Generation must be fast on a single thread and scale on multiple threads through the optional `parallel` Cargo feature (`rayon`), without changing the output. GPU computation is a non-goal: the heaviest steps (Priority-Flood, Dijkstra, topological sorts) are sequential and irregular, the per-cell work is too light to pay for the data transfer, and GPU floating point results differ between vendors and drivers, which would break determinism.
+6. **Speed and Optional Parallelism:** Generation must be fast on a single thread and scale on multiple threads through the `parallel` Cargo feature (`rayon`), on by default and with as many threads as the system makes available (one on WASM), without changing the output. GPU computation is a non-goal: the heaviest steps (Priority-Flood, Dijkstra, topological sorts) are sequential and irregular, the per-cell work is too light to pay for the data transfer, and GPU floating point results differ between vendors and drivers, which would break determinism.
 
 ## 2. Data Contracts and Rust API
 
@@ -275,7 +275,7 @@ When writing the Rust modules, strictly respect the following legal separation:
 
 4. **Determinism and Parallelism:**
    * Transcendental functions (`sin`, `cos`, `atan2`, `asin`, `exp`, `powf`, ...) come from the `libm` crate, never from `std`, whose results depend on the platform's math library. Only `+ - * /` and `sqrt` are bit-exact everywhere.
-   * Parallelism lives behind the optional `parallel` Cargo feature (`rayon`), and the output must be identical with and without it. Per-cell stages (noise, temperature, biome lookup) use `par_iter().enumerate()` writing into preallocated slices or collecting into a `Vec` ordered by `CellId`. Floating point reductions (sums, means, quantiles) never use `rayon`'s `sum`/`reduce`, whose grouping depends on the thread scheduling: they run sequentially in `CellId` order, or on fixed-size chunks whose partial results are combined in chunk order.
+   * Parallelism lives behind the `parallel` Cargo feature (`rayon`, on by default), and the output must be identical with and without it. Per-cell stages (noise, temperature, biome lookup) use `par_iter().enumerate()` writing into preallocated slices or collecting into a `Vec` ordered by `CellId`. Floating point reductions (sums, means, quantiles) never use `rayon`'s `sum`/`reduce`, whose grouping depends on the thread scheduling: they run sequentially in `CellId` order, or on fixed-size chunks whose partial results are combined in chunk order.
    * Inherently sequential steps (Priority-Flood, Dijkstra, topological sorts) stay single-threaded.
    * `HashMap`/`HashSet` are forbidden (use `BTreeMap`/`BTreeSet` or indexed `Vec`s), and so is mutating an RNG shared between threads (derive a deterministic sub-seed per cell or chunk by hashing the global `seed` and the `CellId`).
    * Float sorting uses `total_cmp` with `CellId` as tie-breaker, never `partial_cmp`.

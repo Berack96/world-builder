@@ -1,6 +1,6 @@
 //! Per-stage timings of the pipeline on every topology, best of several runs.
 //!
-//! `cargo bench` runs it at 100k cells; `cargo bench --features parallel` with threads.
+//! `cargo bench` runs it at 100k cells with threads; `cargo bench --no-default-features` on one.
 //! Environment variables: `WB_CELLS` (cell count, e.g. 1000000), `WB_RUNS` (runs per topology,
 //! the fastest is kept), `WB_TOPOLOGIES` (comma-separated names, as the debug exporter's).
 
