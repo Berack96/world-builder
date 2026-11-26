@@ -1,10 +1,11 @@
 //! Raw elevation field: crust freeboard, uplift and fractal detail, then relaxation and the
 //! extra detail on mountains and sea floors.
 
+use bergraph::VertexId;
+use bergraph::graph_visit::MultiSourceDijkstra;
 use noise::{Fbm, MultiFractal, OpenSimplex};
 
 use super::ElevationConfig;
-use crate::placement::distance_from;
 use crate::sample::{NoiseDomain, highest_frequency};
 use crate::{CellId, TectonicsLayer, WorldGraph, par, quantile};
 
@@ -89,7 +90,27 @@ fn active_margin_ranges(
         })
         .map(|i| CellId(i as u32))
         .collect();
-    let distance = distance_from(graph, &active).expect("active margins are cells of the graph");
+    let mut is_active = vec![false; n];
+    for c in &active {
+        is_active[c.0 as usize] = true;
+    }
+    // Only the continental cells within the reach of the Gaussian need a distance, over land.
+    let reach = config.active_margin_distance + 4.0 * config.active_margin_width;
+    let mut distance = vec![f32::INFINITY; n];
+    let view = graph.topology().filtered_view(
+        |v, _| continentality[v.id()] > 0.0 || is_active[v.id()],
+        |_| true,
+    );
+    for (v, at) in MultiSourceDijkstra::new(f64::from(reach))
+        .visit(
+            &view,
+            active.iter().map(|c| VertexId::new(c.0 as usize)),
+            |e| f64::from(graph.edge_distance()[e.key.id()]),
+        )
+        .expect("active margins are cells of the graph")
+    {
+        distance[v.id()] = at.distance as f32;
+    }
     (0..n)
         .map(|i| {
             if continentality[i] <= 0.0 {
