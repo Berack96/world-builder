@@ -117,14 +117,14 @@ fn every_topology_matches_its_golden_hashes() {
     ];
     let golden: [[u64; 8]; 10] = [
         [
-            0x6816f627df263201,
-            0x403543c8e8db91a7,
-            0x9caaaff82be3e8d2,
-            0xcaadab92d95e5ecc,
-            0xa06540e3cabd203c,
-            0x4fd1c715b8370854,
-            0x47c24f282f310bdb,
-            0xef1a83faabc43a87,
+            0x45bb96f0788c7aa9,
+            0xf660aee6c0871c4c,
+            0x267da08b65a190e4,
+            0x0d03fb636f547aa8,
+            0x3d3958c3974aeffb,
+            0x3ddd7e01c7237336,
+            0xddcdf8600e685079,
+            0xf20ee5afd970a5ff,
         ],
         [
             0x14bc21af75011adf,
@@ -253,14 +253,14 @@ fn coarse_solvers_match_their_golden_hashes() {
     ];
     let golden: [[u64; 8]; 3] = [
         [
-            0x6816f627df263201,
-            0x19677214ddf273e8,
-            0xcf69d5ff5dc7a230,
-            0x08fa4aa57e2410ce,
-            0x532c79ad40efc6ab,
-            0xc1fbb2cdaa71a3b5,
-            0x95b6d67f9ad2438e,
-            0x2db001204bdcaf4f,
+            0x45bb96f0788c7aa9,
+            0x71d7af3a0eabc6a9,
+            0xd837eef91fc96c3a,
+            0x5f5b344c77cb09f1,
+            0x4830f3c7bcccee17,
+            0x1e4abad4afa3b8a4,
+            0x121ca15c6e7e36f3,
+            0x1c2e63a8833ac797,
         ],
         [
             0xb98d471ca8f5f437,

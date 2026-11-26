@@ -198,7 +198,7 @@ To support both the `jitter > 0` presets and the `Voronoi*` topologies without d
 ### Stage 1: Graph Construction and Spatial Optimization
 
 * **Regular, Jittered and Voronoi Tessellation (`graph/icosphere.rs`, `graph/dual.rs`, `graph/goldberg.rs`):** Construction of the primal and dual mesh according to the chosen `Tessellation` preset, computing areas $A_i$, distances $d_{ij}$, shared side lengths $l_{ij}$ and edge directions $\hat{u}_{ij}$ from the circumcenters. The construction runs in `f64` and stores the results in `f32` (§6.6).
-* **Lloyd Relaxation (`graph/goldberg.rs`):** $k$ iterations of *Lloyd relaxation* (moving each generator to the weighted centroid of its Voronoi polygon and projecting it back onto the manifold, wrapping on periodic topologies) to even out the areas $A_i$, both around the 12 pentagons of the `GoldbergSphere` and in the free `Voronoi*` meshes.
+* **Lloyd Relaxation (`graph/goldberg.rs`):** $k$ iterations of *Lloyd relaxation* (moving each generator to the weighted centroid of its Voronoi polygon and projecting it back onto the manifold, wrapping on periodic topologies) to even out the areas $A_i$, both around the 12 pentagons of the `GoldbergSphere` and in the free `Voronoi*` meshes; by default one on the jittered flat grids and the `Voronoi*` meshes and none on the `GoldbergSphere`, where it costs a fifth of the graph build for an area spread (coefficient of variation) of 0.049 instead of 0.061.
 * **Cache-Friendly Ordering (`graph/goldberg.rs`):** Reordering of the `CellId`s along a space-filling curve (e.g. *Morton Z-order* or local BFS) before freezing the `WorldGraph`, so that topologically close cells are contiguous in RAM.
 
 ### Stage 2: Plate Tectonics (`tectonics/`)

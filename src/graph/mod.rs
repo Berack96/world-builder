@@ -204,7 +204,8 @@ impl TryFrom<WorldGraphData> for WorldGraph {
 
 impl WorldGraph {
     /// Builds the graph of `tessellation`; `lloyd_iterations` overrides the default number of
-    /// Lloyd relaxation iterations (0 for regular grids, 1 for jittered and Voronoi ones), each
+    /// Lloyd relaxation iterations (0 for regular grids and `GoldbergSphere`, 1 for the other
+    /// jittered grids and Voronoi ones), each
     /// one a pass over every cell; `QuadSphere` and `PlanarSquare` are never relaxed.
     ///
     /// Above [`DEFAULT_JITTER`] triangles can flip, more likely the more cells there are, and
@@ -429,7 +430,7 @@ impl WorldGraph {
                 reason: "too many cells for u32 edge ids",
             });
         }
-        let lloyd_iterations = lloyd_iterations.unwrap_or(u32::from(jitter > 0.0));
+        let lloyd_iterations = lloyd_iterations.unwrap_or(0);
         let (points, triangles) =
             goldberg::generate(frequency as u32, f64::from(jitter), seed, lloyd_iterations);
         Self::from_sphere(progress, tessellation, dual::voronoi(points, &triangles)?)
