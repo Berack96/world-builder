@@ -15,6 +15,9 @@ use crate::{CellId, WorldGraph, par};
 /// Uplift per iteration as a fraction of the original height. Only its ratio to the erosion
 /// coefficient (1) shapes the steady state, which only gives the drainage network.
 const UPLIFT_RATE: f32 = 0.01;
+/// Time step of each iteration, in the units of the uplift rate: the implicit solve stays
+/// stable at any step, so a longer one reaches the steady state in fewer iterations.
+const TIME_STEP: f32 = 2.0;
 /// Drained area, in mean cell areas, where valleys start.
 const VALLEY_HEAD_AREA: f32 = 4.0;
 /// Share of its original height a carved cell keeps at least.
@@ -152,10 +155,12 @@ pub(super) fn erode(
             if j == NONE || elevation[i] <= 0.0 {
                 continue;
             }
-            let f = libm::powf(drained[i], AREA_EXPONENT) * (mean_edge as f32 / distance);
+            let f =
+                TIME_STEP * libm::powf(drained[i], AREA_EXPONENT) * (mean_edge as f32 / distance);
             let base = elevation[j as usize].max(0.0);
             // Strictly above the receiver, so the eroded order has no flats.
-            elevation[i] = ((elevation[i] + uplift[i] + f * base) / (1.0 + f)).max(base + 1e-6);
+            elevation[i] =
+                ((elevation[i] + TIME_STEP * uplift[i] + f * base) / (1.0 + f)).max(base + 1e-6);
         }
     }
 
