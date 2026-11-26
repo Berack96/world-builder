@@ -130,7 +130,7 @@ impl PlanetBuilder {
             &elevation,
             &climate,
             &config.hydrology,
-            &mut Progress::new(&mut on_event, BuildStage::Hydrology, 6),
+            &mut Progress::new(&mut on_event, BuildStage::Hydrology, 5),
         )?;
         Progress::new(&mut on_event, BuildStage::ClimateUpdate, 1).step(BuildStep::ClimateUpdate);
         climate.update_with_solver(
