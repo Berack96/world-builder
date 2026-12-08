@@ -46,5 +46,4 @@ mise run test                     # cargo test, no default and all features
 
 ## Architecture
 
-- `docs/specification.md` is the plan: architecture, algorithms, determinism rules and the roadmap (§8). Before implementing a module, compare its CivGame and worldengine counterparts as its §9 requires.
 - Determinism is bit-for-bit across platforms: transcendental functions from `libm` (and `glam` with its `libm` feature), never `std`; no `HashMap`/`HashSet`; float sorting with `total_cmp` and the cell id as tie-breaker.

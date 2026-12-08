@@ -1,8 +1,112 @@
 # world-builder
 
-A pure, deterministic Rust library that generates planets and worlds — tessellation, tectonics, elevation, climate, hydrology, biomes and regions — on regular, jittered and Voronoi topologies, through a single pipeline on a metric graph built with [`bergraph`](https://github.com/Berack96/bergraph). It depends on no rendering or game engine and reads no files.
+[![crates.io](https://img.shields.io/crates/v/world-builder.svg)](https://crates.io/crates/world-builder)
+[![docs.rs](https://docs.rs/world-builder/badge.svg)](https://docs.rs/world-builder)
+[![CI](https://github.com/Berack96/world-builder/actions/workflows/pr.yml/badge.svg)](https://github.com/Berack96/world-builder/actions/workflows/pr.yml)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
-The design, the algorithms and the roadmap are in the [technical specification](docs/specification.md).
+A pure, deterministic Rust library for procedural planet and world generation on regular, jittered, and Voronoi topologies. It runs a single geophysical pipeline over a metric graph built with [`bergraph`](https://crates.io/crates/bergraph), depends on no rendering or game engine, and reads no files.
+
+## Features
+
+- **Ten topologies, one pipeline**: spheres (`GoldbergSphere`, `QuadSphere`, `VoronoiSphere`), finite planes (`PlanarHex`, `PlanarSquare`, `VoronoiPlane`), tori (`TorusHex`, `VoronoiTorus`), and cylindrical rings (`RingHex`, `VoronoiRing`).
+- **Bit-for-bit determinism**: identical output across platforms, with or without multithreading (`parallel` feature), using `libm` math, deterministic ordering, and golden-hash CI verification (including WASM).
+- **Full geophysical pipeline**: metric graph construction, plate tectonics, elevation and erosion, winds, ocean currents, temperature and precipitation, Priority-Flood hydrology (lakes and rivers), biomes, and geographic region segmentation.
+- **Data-oriented & serializable**: Structure-of-Arrays (SoA) layers over a Compressed Sparse Row (CSR) adjacency graph, with full `serde` support for configurations and generated worlds.
+- **Placement helpers**: geodesic neighborhood queries, multi-source distances, Poisson-disk sampling, and cell scoring in `world_builder::placement`.
+
+## Installation
+
+Requires Rust 1.85+ (edition 2024).
+
+```bash
+cargo add world-builder
+```
+
+To disable multithreading (for example on single-threaded WASM targets):
+
+```bash
+cargo add world-builder --no-default-features
+```
+
+## Quick Start
+
+```rust
+use world_builder::{
+    DEFAULT_JITTER, PlanetBuilder, Tessellation, WorldPreset, WorldgenConfig,
+};
+
+let world = PlanetBuilder::new(
+    Tessellation::GoldbergSphere {
+        max_cells: 1_000,
+        jitter: DEFAULT_JITTER,
+    },
+    42,
+)
+.with_config(WorldgenConfig::preset(WorldPreset::Continents))
+.build()
+.unwrap();
+
+assert!(world.graph.cell_count() > 0);
+assert_eq!(world.elevation.cell_elevation().len(), world.graph.cell_count() as usize);
+```
+
+To track progress across stages and steps, use `build_with_progress`:
+
+```rust
+use world_builder::{PlanetBuilder, Tessellation};
+
+let mut events = 0usize;
+let _world = PlanetBuilder::new(
+    Tessellation::PlanarHex {
+        max_cells: 200,
+        aspect_ratio: 1.5,
+        jitter: 0.0,
+    },
+    7,
+)
+.build_with_progress(|_event| {
+    events += 1;
+})
+.unwrap();
+
+assert!(events > 0);
+```
+
+## Topologies
+
+Every topology is selected through `Tessellation`:
+
+| Topology | Surface | Cells |
+| --- | --- | --- |
+| `GoldbergSphere` | Sphere | Hexagons + 12 pentagons, optional jitter |
+| `QuadSphere` | Sphere | Equi-angular projected spherical cube quads |
+| `VoronoiSphere` | Sphere | Blue-noise + Lloyd-relaxed spherical Voronoi |
+| `PlanarHex` | Finite plane | Open-border hexagonal grid, optional jitter |
+| `PlanarSquare` | Finite plane | 4-connected open-border square grid |
+| `VoronoiPlane` | Finite plane | Stratified planar Voronoi |
+| `TorusHex` | Torus | Bi-periodic hexagonal grid, optional jitter |
+| `VoronoiTorus` | Torus | Bi-periodic stratified Voronoi |
+| `RingHex` | Cylinder (ringworld) | Longitudinally periodic hexagonal ring, optional jitter |
+| `VoronoiRing` | Cylinder (ringworld) | Longitudinally periodic Voronoi ring |
+
+## Pipeline & Placement
+
+`PlanetBuilder` produces a `GeneratedWorld` containing each stage's layer:
+
+1. **`graph` (`WorldGraph`)** — CSR adjacency, edge lengths/shared borders/directions, cell positions, tangent basis, areas, latitudes, and dual polygon vertices.
+2. **`tectonics` (`TectonicsLayer`)** — continental/oceanic crust, plates, velocities, and boundary kinds.
+3. **`elevation` (`ElevationLayer`)** — tectonic relief, sea level, ocean depth, and stream-power erosion.
+4. **`climate` (`ClimateLayer`)** — seasonal insolation, winds, ocean currents, temperature, humidity, precipitation, and evaporation.
+5. **`hydrology` (`HydrologyLayer`)** — Priority-Flood depressions, lakes, drainage basins, rivers, and carved outlets.
+6. **`biomes` (`BiomeLayer`)** — surface classification and biome assignment (customizable table).
+7. **`regions` (`RegionLayer`)** — segmented land masses, oceans, mountain ranges, drainage basins, and biome regions.
+
+`world_builder::placement` exposes `cells_within`, `distance_from`, `poisson_disk`, and `rank_cells` for downstream game/world object placement.
+
+## Feature Flags
+
+- `parallel` *(enabled by default)*: parallelizes per-cell work with `rayon` while preserving bit-for-bit identical output.
 
 ## Development
 
@@ -18,4 +122,4 @@ cargo run --release --example debug_export -- --out debug  # one PNG per layer (
 
 ## License
 
-MIT, see [LICENSE](LICENSE).
+Licensed under the [MIT License](LICENSE).
