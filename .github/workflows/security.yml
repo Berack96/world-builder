@@ -18,7 +18,7 @@ jobs:
     permissions:
       contents: read
       pull-requests: write
-    uses: Berack96/workflows/.github/workflows/security.yml@v1.0.0
+    uses: Berack96/workflows/.github/workflows/security.yml@v1.1.2
 
   # Only on main: draft PR with the update of the vulnerable packages, or with the failure report.
   fix:
@@ -28,4 +28,4 @@ jobs:
     permissions:
       contents: write
       pull-requests: write
-    uses: Berack96/workflows/.github/workflows/security-fix.yml@v1.0.0
+    uses: Berack96/workflows/.github/workflows/security-fix.yml@v1.1.2
