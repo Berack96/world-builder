@@ -1,4 +1,4 @@
-# Manual: release `vX.Y.Z` from a preview tag, then the previous preview tags are deleted.
+# Manual: release `vX.Y.Z` from a preview tag, prune older preview tags, and publish to crates.io.
 name: Release
 
 on:
@@ -24,3 +24,44 @@ jobs:
       from-tag: ${{ inputs.tag }}
       from-workflow: preview.yml
       prune: true
+
+  publish:
+    name: Publish to crates.io
+    needs: release
+    if: needs.release.outputs.tag != ''
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.release.outputs.sha }}
+          persist-credentials: false
+
+      - uses: jdx/mise-action@2d8d4cafcbd33be2ea37d2b6f5ad595363d1f1ca # v5.1.1
+
+      - name: Sync crate version to release tag
+        env:
+          TAG: ${{ needs.release.outputs.tag }}
+        run: |
+          version="${TAG#v}"
+          python3 -c '
+          import pathlib, re, sys
+          v = sys.argv[1]
+          p = pathlib.Path("Cargo.toml")
+          text, n = re.subn(r"(?m)^version = \"[^\"]+\"$", f"version = \"{v}\"", p.read_text(), count=1)
+          assert n == 1, "version not updated in Cargo.toml"
+          p.write_text(text)
+          ' "$version"
+
+      - id: auth
+        uses: rust-lang/crates-io-auth-action@3268eb413133e2960fa4ae0e963ca76380c54cd9 # v1.0.6
+
+      - name: Publish crate
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}
+        run: cargo publish --allow-dirty
