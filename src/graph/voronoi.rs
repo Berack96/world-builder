@@ -1,5 +1,5 @@
 //! Generators of the free `Voronoi*` tessellations and their Delaunay triangulations, built
-//! with `delaunator`.
+//! with `delaunator`, or on flat domains from the grid the generators are stratified on.
 
 use delaunator::Point;
 use glam::{DVec2, DVec3};
@@ -133,6 +133,38 @@ impl Triangulation {
                     .unwrap_or(NONE)
             })
             .collect();
+        Self { triangles, twin }
+    }
+
+    /// The same triangulation with the triangles in the order of [`sort_triangles`].
+    fn sorted(self) -> Self {
+        let lowest = |t: [u32; 3]| (0..3).min_by_key(|&k| t[k]).unwrap_or(0);
+        let mut order: Vec<([u32; 3], u32)> = self
+            .triangles
+            .iter()
+            .enumerate()
+            .map(|(i, &t)| {
+                let mut t = t;
+                let k = lowest(t);
+                t.rotate_left(k);
+                (t, i as u32)
+            })
+            .collect();
+        order.sort_unstable();
+        // Old half-edge 3t + k is new half-edge 3 position(t) + k - lowest(t).
+        let mut base = vec![0u32; self.triangles.len()];
+        for (new, &(_, old)) in order.iter().enumerate() {
+            base[old as usize] = 3 * new as u32;
+        }
+        let moved = |h: u32| {
+            let t = h as usize / 3;
+            base[t] + (h % 3 + 3 - lowest(self.triangles[t]) as u32) % 3
+        };
+        let mut twin = vec![NONE; self.twin.len()];
+        for (h, &o) in self.twin.iter().enumerate() {
+            twin[moved(h as u32) as usize] = if o == NONE { NONE } else { moved(o) };
+        }
+        let triangles = order.into_iter().map(|(t, _)| t).collect();
         Self { triangles, twin }
     }
 
@@ -290,7 +322,7 @@ pub(super) fn flat(
             reason: "too few cells for the domain and its ratio",
         });
     }
-    let (mut points, boundary) = stratified(half, period, radius, count, seed);
+    let (mut points, boundary, cells) = stratified(half, period, radius, count, seed);
     // As on the sphere, flips repair the triangulation after each Lloyd step; the triangles
     // are put in the same canonical order as a new triangulation.
     let mut mesh: Option<Triangulation> = None;
@@ -303,10 +335,20 @@ pub(super) fn flat(
             b.perp_dot(c) * lift(d) - b.perp_dot(d) * lift(c) + c.perp_dot(d) * lift(b) < 0.0
         };
         let ccw = |[a, b, c]: [u32; 3]| offset(a, b).perp_dot(offset(a, c)) > 0.0;
-        let repaired = mesh
+        if mesh.is_none() {
+            // The grid triangulation flipped to Delaunay, in the canonical order of a new one.
+            let border = boundary.iter().filter(|&&b| b).count();
+            mesh = grid_triangles(&points, border, cells, half, period, inside)
+                .map(Triangulation::new)
+                .filter(|m| m.triangles.len() == euler(points.len(), border, period))
+                .and_then(|mut m| m.flip_to_delaunay(inside, ccw).then(|| m.sorted()));
+        } else if !mesh
             .as_mut()
-            .is_some_and(|m| m.flip_to_delaunay(inside, ccw));
-        if !repaired {
+            .is_some_and(|m| m.flip_to_delaunay(inside, ccw))
+        {
+            mesh = None;
+        }
+        if mesh.is_none() {
             let triangles = flat_delaunay(&points, &boundary, half, period, 4.0 * radius)?;
             mesh = Some(Triangulation::new(triangles));
         }
@@ -353,14 +395,14 @@ fn shorten_inverting_moves(
 }
 
 /// About `count` points, one uniform in each cell of a grid over the domain, and points on the
-/// open borders, at most `radius` apart; true for the border points.
+/// open borders, at most `radius` apart; true for the border points; the grid size.
 fn stratified(
     half: DVec2,
     period: DVec2,
     radius: f64,
     count: usize,
     seed: u64,
-) -> (Vec<DVec2>, Vec<bool>) {
+) -> (Vec<DVec2>, Vec<bool>, [usize; 2]) {
     let open = DVec2::new(f64::from(period.x == 0.0), f64::from(period.y == 0.0));
     // Evenly spaced values along an axis, ends included only on an open axis.
     let spaced = |half: f64, open: bool| {
@@ -399,7 +441,131 @@ fn stratified(
         }
     }
     let boundary = (0..points.len()).map(|i| i < border).collect();
-    (points, boundary)
+    (points, boundary, [cells.x as usize, cells.y as usize])
+}
+
+/// Triangles of a flat domain: each quad of neighboring grid points split along its Delaunay
+/// diagonal, and the strips between the grid and the open borders zipped by their position
+/// along the border. `None` on a grid too small for its quads to be told apart.
+fn grid_triangles(
+    points: &[DVec2],
+    border: usize,
+    [columns, rows]: [usize; 2],
+    half: DVec2,
+    period: DVec2,
+    inside: impl Fn([u32; 4]) -> bool,
+) -> Option<Vec<[u32; 3]>> {
+    if columns < 3 || rows < 3 {
+        return None;
+    }
+    let open = (period.x == 0.0, period.y == 0.0);
+    let id = |x: usize, y: usize| (border + (y % rows) * columns + x % columns) as u32;
+    let mut triangles = Vec::with_capacity(2 * points.len());
+    for y in 0..rows - usize::from(open.1) {
+        for x in 0..columns - usize::from(open.0) {
+            let [a, b, c, d] = [id(x, y), id(x + 1, y), id(x + 1, y + 1), id(x, y + 1)];
+            if inside([a, b, c, d]) {
+                triangles.extend([[a, b, d], [b, c, d]]);
+            } else {
+                triangles.extend([[a, b, c], [a, c, d]]);
+            }
+        }
+    }
+    let (w, h) = (2.0 * half.x, 2.0 * half.y);
+    match open {
+        (false, false) => {}
+        (false, true) => {
+            // Bottom strip with the border along increasing x, top strip along decreasing x.
+            for (row, sign) in [(0, 1.0), (rows - 1, -1.0)] {
+                let along = |p: DVec2| (sign * p.x + half.x).rem_euclid(w);
+                let outer = (0..border as u32)
+                    .filter(|&i| sign * points[i as usize].y < 0.0)
+                    .map(|i| (along(points[i as usize]), i))
+                    .collect();
+                let inner = (0..columns)
+                    .map(|x| id(x, row))
+                    .map(|i| (along(points[i as usize]), i))
+                    .collect();
+                zip(outer, inner, w, &mut triangles);
+            }
+        }
+        (true, true) => {
+            // Counterclockwise around the border from its lower left corner.
+            let along = |p: DVec2| {
+                if p.y == -half.y {
+                    p.x + half.x
+                } else if p.x == half.x {
+                    w + p.y + half.y
+                } else if p.y == half.y {
+                    w + h + half.x - p.x
+                } else {
+                    2.0 * w + h + half.y - p.y
+                }
+            };
+            let outer = (0..border as u32)
+                .map(|i| (along(points[i as usize]), i))
+                .collect();
+            let (right, top) = (columns - 1, rows - 1);
+            let side = |x: usize, y: usize, t: f64| (t, id(x, y));
+            let inner = [side(0, 0, 0.0)]
+                .into_iter()
+                .chain((1..right).map(|x| (points[id(x, 0) as usize].x + half.x, id(x, 0))))
+                .chain([side(right, 0, w)])
+                .chain(
+                    (1..top).map(|y| (w + points[id(right, y) as usize].y + half.y, id(right, y))),
+                )
+                .chain([side(right, top, w + h)])
+                .chain(
+                    (1..right)
+                        .rev()
+                        .map(|x| (w + h + half.x - points[id(x, top) as usize].x, id(x, top))),
+                )
+                .chain([side(0, top, 2.0 * w + h)])
+                .chain(
+                    (1..top)
+                        .rev()
+                        .map(|y| (2.0 * w + h + half.y - points[id(0, y) as usize].y, id(0, y))),
+                )
+                .collect();
+            zip(outer, inner, 2.0 * (w + h), &mut triangles);
+        }
+        (true, false) => return None,
+    }
+    Some(triangles)
+}
+
+/// Counterclockwise triangles of the strip between two closed chains `(position, point)`, the
+/// outer one with the strip on its left and the inner one with it on its right, positions
+/// in `[0, length)` along both chains.
+fn zip(
+    mut outer: Vec<(f64, u32)>,
+    mut inner: Vec<(f64, u32)>,
+    length: f64,
+    triangles: &mut Vec<[u32; 3]>,
+) {
+    outer.sort_unstable_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+    inner.sort_unstable_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+    let (m, k) = (outer.len(), inner.len());
+    let at = |chain: &[(f64, u32)], i: usize| {
+        let n = chain.len();
+        chain[i % n].0 + if i >= n { length } else { 0.0 }
+    };
+    let (mut a, mut b) = (0, 0);
+    while a < m || b < k {
+        if b == k || (a < m && at(&outer, a + 1) <= at(&inner, b + 1)) {
+            triangles.push([outer[a].1, outer[(a + 1) % m].1, inner[b % k].1]);
+            a += 1;
+        } else {
+            triangles.push([outer[a % m].1, inner[(b + 1) % k].1, inner[b].1]);
+            b += 1;
+        }
+    }
+}
+
+/// Triangles of a flat domain by Euler: 2n on the torus, minus one per border point, minus 2
+/// more on the plane.
+fn euler(n: usize, border: usize, period: DVec2) -> usize {
+    2 * n - border - if period == DVec2::ZERO { 2 } else { 0 }
 }
 
 /// Counterclockwise Delaunay triangles of flat points in `[-half.x, half.x] x [-half.y, half.y]`,
@@ -449,10 +615,8 @@ fn flat_delaunay(
         .collect();
     triangles.sort_unstable();
     triangles.dedup();
-    // Euler: 2n triangles on the torus, minus one per border point, minus 2 more on the plane.
     let border = boundary.iter().filter(|&&b| b).count();
-    let expected = 2 * n - border - if period == DVec2::ZERO { 2 } else { 0 };
-    if triangles.len() != expected
+    if triangles.len() != euler(n, border, period)
         || triangles
             .iter()
             .any(|t| t[0] == t[1] || t[1] == t[2] || t[2] == t[0])

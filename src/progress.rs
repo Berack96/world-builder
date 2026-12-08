@@ -79,7 +79,7 @@ pub enum ClimateStep {
 /// Step of [`BuildStage::Hydrology`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HydrologyStep {
-    /// Flood and water balance, numbered from 0 (three of them).
+    /// Flood and water balance, numbered from 0 (two of them).
     Drainage(u32),
     /// Outlet carving.
     Carving,

@@ -211,8 +211,6 @@ impl HydrologyLayer {
         let first = flood::drain(graph, &cell_elevation, &water, None);
         progress.step(BuildStep::Hydrology(HydrologyStep::Carving));
         carve::carve(&mut cell_elevation, &first, is_ocean, config.carve_max_drop);
-        progress.step(BuildStep::Hydrology(HydrologyStep::Drainage(1)));
-        let drainage = flood::drain(graph, &cell_elevation, &water, Some(&first));
         let edges = graph.edge_distance();
         let mean_edge = edges.iter().map(|&d| f64::from(d)).sum::<f64>() / edges.len() as f64;
         let smoothing = (
@@ -221,9 +219,11 @@ impl HydrologyLayer {
             config.smoothing_distance,
         );
         progress.step(BuildStep::Hydrology(HydrologyStep::Smoothing));
-        smooth::smooth(graph, &mut cell_elevation, &drainage, is_ocean, smoothing);
-        progress.step(BuildStep::Hydrology(HydrologyStep::Drainage(2)));
-        let mut drainage = flood::drain(graph, &cell_elevation, &water, Some(&drainage));
+        // Carving drains only the depressions that are not lakes, so the lakes and rivers of the
+        // first drainage still tell where to smooth.
+        smooth::smooth(graph, &mut cell_elevation, &first, is_ocean, smoothing);
+        progress.step(BuildStep::Hydrology(HydrologyStep::Drainage(1)));
+        let mut drainage = flood::drain(graph, &cell_elevation, &water, Some(&first));
         progress.step(BuildStep::Hydrology(HydrologyStep::Network));
         chain::straighten(graph, &mut cell_elevation, &mut drainage, is_ocean);
         Ok(Self::finish(graph, cell_elevation, drainage, &water))

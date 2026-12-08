@@ -38,8 +38,8 @@ This CLAUDE.md is only an operational map to find your way around: where things 
 ## Commands
 
 ```bash
-mise run lint                     # cargo fmt + clippy (-D warnings), default and all features
-mise run test                     # cargo test, default and all features
+mise run lint                     # cargo fmt + clippy (-D warnings), no default and all features
+mise run test                     # cargo test, no default and all features
 ```
 
 **Tests**: `mise run test`, or `cargo test <name>` for a single test. Do not invent test commands beyond these.
