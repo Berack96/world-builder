@@ -1,0 +1,19 @@
+name: Sync
+
+on:
+  schedule:
+    - cron: "0 6 * * *"
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  sync:
+    name: Sync
+    if: vars.AGENT_SKILLS_SYNC == 'true'
+    permissions:
+      contents: write
+      pull-requests: write
+    uses: Berack96/workflows/.github/workflows/sync.yml@v1.3.0
+    secrets:
+      token: ${{ secrets.SYNC_TOKEN }}
