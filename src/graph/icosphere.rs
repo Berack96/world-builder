@@ -5,6 +5,8 @@ use std::collections::BTreeMap;
 
 use glam::DVec3;
 
+use crate::par;
+
 /// Generators and counterclockwise (seen from outside) triangles of the subdivided icosahedron.
 pub(super) struct Icosphere {
     pub points: Vec<DVec3>,
@@ -90,9 +92,13 @@ pub(super) fn build(frequency: u32) -> Icosphere {
         (base + s - 1) as u32
     };
 
-    let mut triangles = Vec::with_capacity(20 * f * f);
-    for [a, b, c] in FACES {
+    let base_points = points.len();
+    let per_face = f.saturating_sub(1) * f.saturating_sub(2) / 2;
+    let face_results = par::map(FACES.len(), |face_idx| {
+        let [a, b, c] = FACES[face_idx];
         let (pa, pb, pc) = (points[a as usize], points[b as usize], points[c as usize]);
+        let mut face_points = Vec::with_capacity(per_face);
+        let id_offset = base_points + face_idx * per_face;
         // grid[r][col]: r steps from `a`, `col` of them towards `c` and `r - col` towards `b`.
         let mut grid: Vec<Vec<u32>> = Vec::with_capacity(f + 1);
         for r in 0..=f {
@@ -107,21 +113,31 @@ pub(super) fn build(frequency: u32) -> Icosphere {
                     (r, col) if col == r => edge_point(a, c, r),
                     (r, col) if r == f => edge_point(b, c, col),
                     (r, col) => {
-                        points.push(slerp(left, right, col as f64 / r as f64));
-                        (points.len() - 1) as u32
+                        let id = (id_offset + face_points.len()) as u32;
+                        face_points.push(slerp(left, right, col as f64 / r as f64));
+                        id
                     }
                 })
                 .collect();
             grid.push(row);
         }
+        let mut face_triangles = Vec::with_capacity(f * f);
         for r in 0..f {
             for col in 0..=r {
-                triangles.push([grid[r][col], grid[r + 1][col], grid[r + 1][col + 1]]);
+                face_triangles.push([grid[r][col], grid[r + 1][col], grid[r + 1][col + 1]]);
                 if col < r {
-                    triangles.push([grid[r][col], grid[r + 1][col + 1], grid[r][col + 1]]);
+                    face_triangles.push([grid[r][col], grid[r + 1][col + 1], grid[r][col + 1]]);
                 }
             }
         }
+        (face_points, face_triangles)
+    });
+
+    points.reserve(20 * per_face);
+    let mut triangles = Vec::with_capacity(20 * f * f);
+    for (face_points, face_triangles) in face_results {
+        points.extend(face_points);
+        triangles.extend(face_triangles);
     }
 
     Icosphere { points, triangles }

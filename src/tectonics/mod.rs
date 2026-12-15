@@ -11,7 +11,7 @@ use rand_pcg::Pcg64;
 use serde::{Deserialize, Serialize};
 
 use crate::progress::{BuildStep, Progress, TectonicsStep};
-use crate::{CellId, Tessellation, WorldGraph, WorldgenError, seed};
+use crate::{CellId, Tessellation, WorldGraph, WorldgenError, par, seed};
 
 /// Upper bound of the numeric parameters: larger noise frequencies overflow the noise lattice.
 pub(crate) const MAX_PARAMETER: f32 = 1000.0;
@@ -193,9 +193,13 @@ impl TectonicsLayer {
         let mut rng = Pcg64::seed_from_u64(seed::sub_seed(seed, seed::TECTONICS));
 
         progress.step(BuildStep::Tectonics(TectonicsStep::Continents));
-        let continentality = partition::continentality(graph, config, &mut rng);
+        let continent_seed = partition::continent_seed(&mut rng);
         progress.step(BuildStep::Tectonics(TectonicsStep::Plates));
-        let cell_plate = partition::grow_plates(graph, config, &mut rng);
+        let plate_setup = partition::prepare_plates(graph, config, &mut rng);
+        let (continentality, cell_plate) = par::join(
+            || partition::continentality(graph, config, continent_seed),
+            || partition::grow_plates(graph, config, plate_setup),
+        );
         let spherical = matches!(
             graph.tessellation(),
             Tessellation::GoldbergSphere { .. }

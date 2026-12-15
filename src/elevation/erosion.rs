@@ -24,8 +24,6 @@ const VALLEY_HEAD_AREA: f32 = 4.0;
 const VALLEY_FLOOR: f32 = 0.3;
 /// Share of the gap between load and capacity eroded or deposited at each cell.
 const SEDIMENT_RATE: f32 = 0.5;
-/// Exponent of the drained area in the stream power law.
-const AREA_EXPONENT: f32 = 0.5;
 /// No receiver.
 const NONE: u32 = u32::MAX;
 
@@ -74,17 +72,24 @@ pub(super) fn erode(
     let mut donors = vec![0u32; n + 1];
     let (mut list, mut next, mut stack) = (Vec::new(), Vec::new(), Vec::new());
     // Land stays above 0 and only land has receivers, so only coastal sea can be a root.
-    let land: Vec<u32> = (0..n as u32)
-        .filter(|&i| elevation[i as usize] > 0.0)
-        .collect();
-    let coast: Vec<u32> = (0..n as u32)
-        .filter(|&i| {
-            elevation[i as usize] <= 0.0
-                && graph
-                    .neighbors(CellId(i))
-                    .any(|(_, j)| elevation[j.0 as usize] > 0.0)
-        })
-        .collect();
+    let keep: Vec<bool> = par::map(n, |i| {
+        elevation[i] > 0.0
+            || graph
+                .neighbors(CellId(i as u32))
+                .any(|(_, j)| elevation[j.0 as usize] > 0.0)
+    });
+    let mut land = Vec::new();
+    let mut coast = Vec::new();
+    for (i, &k) in keep.iter().enumerate() {
+        if !k {
+            continue;
+        }
+        if elevation[i] > 0.0 {
+            land.push(i as u32);
+        } else {
+            coast.push(i as u32);
+        }
+    }
     // Area of each cell in mean cell areas: what it drains on its own.
     let cell_units: Vec<f32> = areas
         .iter()
@@ -96,20 +101,10 @@ pub(super) fn erode(
         if iteration == 0 {
             // A Priority-Flood drains the original depressions through their spill points,
             // over the land and the sea cells on the coast: the others flood nothing.
-            let keep: Vec<bool> = (0..n)
-                .map(|i| {
-                    elevation[i] > 0.0
-                        || graph
-                            .neighbors(CellId(i as u32))
-                            .any(|(_, j)| elevation[j.0 as usize] > 0.0)
-                })
-                .collect();
             let view = graph
                 .topology()
                 .filtered_view(|v, _| keep[v.id()], |_| true);
-            let seeds = (0..n)
-                .filter(|&i| keep[i] && elevation[i] <= 0.0)
-                .map(VertexId::new);
+            let seeds = coast.iter().map(|&i| VertexId::new(i as usize));
             order.clear();
             for (v, flooded) in PriorityFlood
                 .visit(&view, seeds, |v| f64::from(elevation[v.id()]))
@@ -155,8 +150,7 @@ pub(super) fn erode(
             if j == NONE || elevation[i] <= 0.0 {
                 continue;
             }
-            let f =
-                TIME_STEP * libm::powf(drained[i], AREA_EXPONENT) * (mean_edge as f32 / distance);
+            let f = TIME_STEP * libm::sqrtf(drained[i]) * (mean_edge as f32 / distance);
             let base = elevation[j as usize].max(0.0);
             // Strictly above the receiver, so the eroded order has no flats.
             elevation[i] =
@@ -185,16 +179,26 @@ pub(super) fn erode(
             carved.max(elevation[j as usize].min(original[i]))
         };
     }
-    for _ in 0..config.sediment_passes {
-        transport(
-            &mut *elevation,
-            &order,
-            &receiver,
-            &drained,
-            &cell_units,
-            mean_edge,
-            config,
-        );
+    if config.sediment_passes > 0 {
+        let mut load = vec![0.0f32; n];
+        let mut lowest_donor = vec![f32::INFINITY; n];
+        for pass in 0..config.sediment_passes {
+            if pass > 0 {
+                load.fill(0.0);
+                lowest_donor.fill(f32::INFINITY);
+            }
+            transport(
+                &mut *elevation,
+                &order,
+                &receiver,
+                &drained,
+                &cell_units,
+                mean_edge,
+                config,
+                &mut load,
+                &mut lowest_donor,
+            );
+        }
     }
 }
 
@@ -212,10 +216,9 @@ fn transport(
     cell_units: &[f32],
     mean_edge: f64,
     config: &ElevationConfig,
+    load: &mut [f32],
+    lowest_donor: &mut [f32],
 ) {
-    let n = elevation.len();
-    let mut load = vec![0.0f32; n];
-    let mut lowest_donor = vec![f32::INFINITY; n];
     for &i in order.iter().rev() {
         let i = i as usize;
         let (j, distance) = receiver[i];

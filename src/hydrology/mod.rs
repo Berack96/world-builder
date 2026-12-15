@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::progress::{BuildStep, HydrologyStep, Progress};
 use crate::tectonics::MAX_PARAMETER;
-use crate::{CellId, ClimateLayer, EdgeId, ElevationLayer, WorldGraph, WorldgenError};
+use crate::{CellId, ClimateLayer, EdgeId, ElevationLayer, WorldGraph, WorldgenError, par};
 
 /// No cell, lake or depression.
 const NONE: u32 = u32::MAX;
@@ -295,19 +295,17 @@ impl HydrologyLayer {
                 cell_lake[v.id()] = Some(id as u32);
             }
         }
-        let cell_water_level = (0..down.len()).map(|i| surface(&elevation, i)).collect();
-        let cell_downstream = (0..down.len())
-            .map(|i| {
-                let t = down[i];
-                (t != NONE).then(|| {
-                    graph
-                        .neighbors(CellId(i as u32))
-                        .find(|&(_, j)| j.0 == t)
-                        .expect("cells drain to a neighbor")
-                        .0
-                })
+        let cell_water_level = par::map(down.len(), |i| surface(&elevation, i));
+        let cell_downstream = par::map(down.len(), |i| {
+            let t = down[i];
+            (t != NONE).then(|| {
+                graph
+                    .neighbors(CellId(i as u32))
+                    .find(|&(_, j)| j.0 == t)
+                    .expect("cells drain to a neighbor")
+                    .0
             })
-            .collect();
+        });
         Self {
             cell_elevation: elevation,
             cell_downstream,

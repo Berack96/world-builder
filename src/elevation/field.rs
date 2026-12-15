@@ -33,7 +33,10 @@ pub(super) fn raw(
         .set_persistence(f64::from(config.noise_persistence))
         .set_lacunarity(f64::from(config.noise_lacunarity));
     let shelf = config.shelf_width;
-    let detail = NoiseDomain::new(graph).field(graph, &noise, 1.0, highest_frequency(&noise));
+    let (detail, ranges) = par::join(
+        || NoiseDomain::new(graph).field(graph, &noise, 1.0, highest_frequency(&noise)),
+        || active_margin_ranges(graph, tectonics, config),
+    );
     let (continentality, uplift) = (tectonics.cell_continentality(), tectonics.cell_uplift());
     let mut raw = par::map(continentality.len(), |i| {
         let base = config.continental_freeboard * smoothstep(-shelf, shelf, continentality[i]);
@@ -42,14 +45,11 @@ pub(super) fn raw(
         base + uplift[i] + weight * detail
     });
     let sea = quantile::area_quantile(&raw, graph.cell_area(), config.ocean_ratio);
-    for (value, range) in raw
-        .iter_mut()
-        .zip(active_margin_ranges(graph, tectonics, config))
-    {
+    par::for_each_mut(&mut raw, |i, value| {
         if *value > sea {
-            *value += range;
+            *value += ranges[i];
         }
-    }
+    });
     raw
 }
 
@@ -78,65 +78,83 @@ fn active_margin_ranges(
             }
         }
     };
-    let active: Vec<CellId> = (0..n)
-        .filter(|&i| {
-            continentality[i] <= 0.0
+    const CHUNK: usize = 8192;
+    let active: Vec<CellId> = par::map(n.div_ceil(CHUNK), |c| {
+        let start = c * CHUNK;
+        let end = (start + CHUNK).min(n);
+        let mut found = Vec::new();
+        for i in start..end {
+            if continentality[i] <= 0.0
                 && graph.neighbors(CellId(i as u32)).any(|(e, j)| {
                     let j = j.0 as usize;
                     let outward = -graph.edge_direction()[e.id()];
                     continentality[j] > 0.0
                         && motion(j).dot(outward) > config.active_margin_threshold
                 })
-        })
-        .map(|i| CellId(i as u32))
-        .collect();
+            {
+                found.push(CellId(i as u32));
+            }
+        }
+        found
+    })
+    .into_iter()
+    .flatten()
+    .collect();
     let mut is_active = vec![false; n];
     for c in &active {
         is_active[c.0 as usize] = true;
     }
     // Only the continental cells within the reach of the Gaussian need a distance, over land.
     let reach = config.active_margin_distance + 4.0 * config.active_margin_width;
-    let mut distance = vec![f32::INFINITY; n];
+    let mut ranges = vec![0.0f32; n];
     let view = graph.topology().filtered_view(
         |v, _| continentality[v.id()] > 0.0 || is_active[v.id()],
         |_| true,
     );
+    let edge_distance = graph.edge_distance();
     for (v, at) in MultiSourceDijkstra::new(f64::from(reach))
         .visit(
             &view,
             active.iter().map(|c| VertexId::new(c.0 as usize)),
-            |e| f64::from(graph.edge_distance()[e.key.id()]),
+            |e| f64::from(edge_distance[e.key.id()]),
         )
         .expect("active margins are cells of the graph")
     {
-        distance[v.id()] = at.distance as f32;
+        let i = v.id();
+        if continentality[i] > 0.0 {
+            let x =
+                (at.distance as f32 - config.active_margin_distance) / config.active_margin_width;
+            ranges[i] = config.active_margin_height * libm::expf(-x * x);
+        }
     }
-    (0..n)
-        .map(|i| {
-            if continentality[i] <= 0.0 {
-                return 0.0;
-            }
-            let x = (distance[i] - config.active_margin_distance) / config.active_margin_width;
-            config.active_margin_height * libm::expf(-x * x)
-        })
-        .collect()
+    ranges
 }
 
 /// Moves each cell towards the mean of its neighbors, weighted by `l_ij / d_ij` (the finite
 /// volume weight of the shared side).
 pub(super) fn relax(graph: &WorldGraph, raw: &mut [f32], config: &ElevationConfig) {
+    if config.relaxation_passes == 0 {
+        return;
+    }
+    let shared = graph.edge_shared_length();
+    let dist = graph.edge_distance();
+    let strength = config.relaxation_strength;
+    let mut buf_a = raw.to_vec();
+    let mut buf_b = vec![0.0f32; raw.len()];
     for _ in 0..config.relaxation_passes {
-        let next = par::map(raw.len(), |i| {
+        let src = &buf_a;
+        par::for_each_mut(&mut buf_b, |i, slot| {
             let (mut sum, mut weights) = (0.0f32, 0.0f32);
             for (edge, j) in graph.neighbors(CellId(i as u32)) {
-                let w = graph.edge_shared_length()[edge.id()] / graph.edge_distance()[edge.id()];
-                sum += w * raw[j.0 as usize];
+                let w = shared[edge.id()] / dist[edge.id()];
+                sum += w * src[j.0 as usize];
                 weights += w;
             }
-            raw[i] + config.relaxation_strength * (sum / weights - raw[i])
+            *slot = src[i] + strength * (sum / weights - src[i]);
         });
-        raw.copy_from_slice(&next);
+        std::mem::swap(&mut buf_a, &mut buf_b);
     }
+    raw.copy_from_slice(&buf_a);
 }
 
 /// High-frequency noise on the highest and lowest `detail_extreme_fraction` of the area only:

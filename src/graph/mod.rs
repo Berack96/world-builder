@@ -446,19 +446,18 @@ impl WorldGraph {
         let dual::Mesh {
             points,
             corners: centers,
-            polygons,
+            polygon_offsets: cell_polygon_offsets,
+            polygon_vertices: cell_polygon_vertices,
             edges: mesh_edges,
         } = mesh;
-        let edges: Vec<_> = mesh_edges
-            .iter()
-            .map(|e| {
-                (
-                    VertexId::new(e[0] as usize),
-                    VertexId::new(e[1] as usize),
-                    (),
-                )
-            })
-            .collect();
+        let edges: Vec<_> = par::map(mesh_edges.len(), |k| {
+            let e = mesh_edges[k];
+            (
+                VertexId::new(e[0] as usize),
+                VertexId::new(e[1] as usize),
+                (),
+            )
+        });
         let (topology, ids) = GraphBuilder::new()
             .with_vertices(vec![(); points.len()])
             .build_csr_undirected::<u32>(&edges)
@@ -497,18 +496,15 @@ impl WorldGraph {
             }
         }
 
-        let mut cell_area = Vec::with_capacity(points.len());
-        let mut cell_tangent_east = Vec::with_capacity(points.len());
-        let mut cell_tangent_north = Vec::with_capacity(points.len());
-        let mut cell_polygon_offsets = Vec::with_capacity(points.len() + 1);
-        let mut cell_polygon_vertices = Vec::with_capacity(half_edges);
-        cell_polygon_offsets.push(0);
+        let n = points.len();
         // Computed per cell on its own; the first non-convex cell in order is the error.
-        let cells = par::map(points.len(), |i| {
-            let (p, polygon) = (points[i], &polygons[i]);
-            let n = polygon.len();
-            let convex = (0..n).all(|k| {
-                let corner = |j: usize| centers[polygon[(k + j) % n] as usize];
+        let cells = par::map(n, |i| {
+            let p = points[i];
+            let polygon = &cell_polygon_vertices
+                [cell_polygon_offsets[i] as usize..cell_polygon_offsets[i + 1] as usize];
+            let len = polygon.len();
+            let convex = (0..len).all(|k| {
+                let corner = |j: usize| centers[polygon[(k + j) % len] as usize];
                 dual::is_counterclockwise(corner(0), corner(1), corner(2))
                     && dual::is_counterclockwise(p, corner(0), corner(1))
             });
@@ -522,10 +518,22 @@ impl WorldGraph {
             } else {
                 east.normalize()
             };
-            Some((area, east.as_vec3(), p.cross(east).as_vec3()))
+            let lat = (libm::asin(p.y.clamp(-1.0, 1.0)) * core::f64::consts::FRAC_2_PI) as f32;
+            Some((
+                area,
+                east.as_vec3(),
+                p.cross(east).as_vec3(),
+                p.as_vec3(),
+                lat,
+            ))
         });
-        for (cell, polygon) in cells.into_iter().zip(&polygons) {
-            let Some((area, east, north)) = cell else {
+        let mut cell_area = Vec::with_capacity(n);
+        let mut cell_tangent_east = Vec::with_capacity(n);
+        let mut cell_tangent_north = Vec::with_capacity(n);
+        let mut cell_position = Vec::with_capacity(n);
+        let mut cell_latitude = Vec::with_capacity(n);
+        for cell in cells {
+            let Some((area, east, north, pos, lat)) = cell else {
                 return Err(WorldgenError::DegenerateMesh(
                     "a cell polygon is not convex",
                 ));
@@ -533,29 +541,26 @@ impl WorldGraph {
             cell_area.push(area);
             cell_tangent_east.push(east);
             cell_tangent_north.push(north);
-            cell_polygon_vertices.extend_from_slice(polygon);
-            cell_polygon_offsets.push(cell_polygon_vertices.len() as u32);
+            cell_position.push(pos);
+            cell_latitude.push(lat);
         }
 
-        let positions: Vec<Vec3> = points.iter().map(|p| p.as_vec3()).collect();
+        let dual_vertices = par::map(centers.len(), |i| centers[i].as_vec3());
         let graph = Self {
             tessellation,
-            cell_count: points.len() as u32,
+            cell_count: n as u32,
             topology,
             edge_distance,
             edge_shared_length,
             edge_direction,
-            cell_normal: positions.clone(),
-            cell_latitude: points
-                .iter()
-                .map(|p| (libm::asin(p.y.clamp(-1.0, 1.0)) * core::f64::consts::FRAC_2_PI) as f32)
-                .collect(),
-            cell_position: positions,
+            cell_normal: cell_position.clone(),
+            cell_latitude,
+            cell_position,
             cell_tangent_east,
             cell_tangent_north,
             cell_area,
-            cell_is_boundary: vec![false; points.len()],
-            dual_vertices: centers.iter().map(|c| c.as_vec3()).collect(),
+            cell_is_boundary: vec![false; n],
+            dual_vertices,
             cell_polygon_offsets,
             cell_polygon_vertices,
         };
@@ -572,17 +577,14 @@ impl WorldGraph {
     ) -> Result<Self, WorldgenError> {
         progress.step(BuildStep::Graph(GraphStep::Metrics));
         let mesh = flat::z_order(mesh);
-        let edges: Vec<_> = mesh
-            .edges
-            .iter()
-            .map(|e| {
-                (
-                    VertexId::new(e[0] as usize),
-                    VertexId::new(e[1] as usize),
-                    (),
-                )
-            })
-            .collect();
+        let edges: Vec<_> = par::map(mesh.edges.len(), |k| {
+            let e = mesh.edges[k];
+            (
+                VertexId::new(e[0] as usize),
+                VertexId::new(e[1] as usize),
+                (),
+            )
+        });
         let (topology, ids) = GraphBuilder::new()
             .with_vertices(vec![(); mesh.points.len()])
             .build_csr_undirected::<u32>(&edges)
@@ -623,38 +625,53 @@ impl WorldGraph {
         }
 
         let n = mesh.points.len();
-        let mut cell_area = Vec::with_capacity(n);
-        let mut cell_normal = Vec::with_capacity(n);
-        let mut cell_tangent_east = Vec::with_capacity(n);
-        let mut cell_tangent_north = Vec::with_capacity(n);
-        let mut cell_polygon_offsets = Vec::with_capacity(n + 1);
-        let mut cell_polygon_vertices = Vec::with_capacity(n * 6);
-        cell_polygon_offsets.push(0);
         // Computed per cell on its own; the first non-convex cell in order is the error.
         let cells = par::map(n, |i| {
-            let (p, polygon) = (mesh.points[i], &mesh.polygons[i]);
+            let p = mesh.points[i];
+            let polygon = &mesh.polygon_vertices
+                [mesh.polygon_offsets[i] as usize..mesh.polygon_offsets[i + 1] as usize];
             let corner = |k: usize| offset(p, mesh.corners[polygon[k % polygon.len()] as usize]);
             // Border points can lie on their own polygon, so only the corners turn strictly.
             let convex = (0..polygon.len()).all(|k| {
                 let (a, b, c) = (corner(k), corner(k + 1), corner(k + 2));
                 (b - a).perp_dot(c - b) > 0.0 && a.perp_dot(b) >= 0.0
             });
-            convex.then(|| (flat::area_and_centroid(&mesh, i).0 as f32, surface.basis(p)))
+            if !convex {
+                return None;
+            }
+            let (east, north) = surface.basis(p);
+            Some((
+                flat::area_and_centroid(&mesh, i).0 as f32,
+                east.cross(north).as_vec3(),
+                east.as_vec3(),
+                north.as_vec3(),
+                surface.position(p).as_vec3(),
+                surface.latitude(p) as f32,
+            ))
         });
-        for (cell, polygon) in cells.into_iter().zip(&mesh.polygons) {
-            let Some((area, (east, north))) = cell else {
+        let mut cell_area = Vec::with_capacity(n);
+        let mut cell_normal = Vec::with_capacity(n);
+        let mut cell_tangent_east = Vec::with_capacity(n);
+        let mut cell_tangent_north = Vec::with_capacity(n);
+        let mut cell_position = Vec::with_capacity(n);
+        let mut cell_latitude = Vec::with_capacity(n);
+        for cell in cells {
+            let Some((area, normal, east, north, pos, lat)) = cell else {
                 return Err(WorldgenError::DegenerateMesh(
                     "a cell polygon is not convex",
                 ));
             };
             cell_area.push(area);
-            cell_normal.push(east.cross(north).as_vec3());
-            cell_tangent_east.push(east.as_vec3());
-            cell_tangent_north.push(north.as_vec3());
-            cell_polygon_vertices.extend_from_slice(polygon);
-            cell_polygon_offsets.push(cell_polygon_vertices.len() as u32);
+            cell_normal.push(normal);
+            cell_tangent_east.push(east);
+            cell_tangent_north.push(north);
+            cell_position.push(pos);
+            cell_latitude.push(lat);
         }
 
+        let dual_vertices = par::map(mesh.corners.len(), |i| {
+            surface.position(mesh.corners[i]).as_vec3()
+        });
         let graph = Self {
             tessellation,
             cell_count: n as u32,
@@ -662,28 +679,16 @@ impl WorldGraph {
             edge_distance,
             edge_shared_length,
             edge_direction,
-            cell_position: mesh
-                .points
-                .iter()
-                .map(|&p| surface.position(p).as_vec3())
-                .collect(),
+            cell_position,
             cell_normal,
             cell_tangent_east,
             cell_tangent_north,
             cell_area,
-            cell_latitude: mesh
-                .points
-                .iter()
-                .map(|&p| surface.latitude(p) as f32)
-                .collect(),
+            cell_latitude,
             cell_is_boundary: mesh.boundary,
-            dual_vertices: mesh
-                .corners
-                .iter()
-                .map(|&c| surface.position(c).as_vec3())
-                .collect(),
-            cell_polygon_offsets,
-            cell_polygon_vertices,
+            dual_vertices,
+            cell_polygon_offsets: mesh.polygon_offsets,
+            cell_polygon_vertices: mesh.polygon_vertices,
         };
         graph.check()?;
         Ok(graph)
@@ -694,6 +699,17 @@ impl WorldGraph {
     fn check(&self) -> Result<(), WorldgenError> {
         let n = self.cell_count as usize;
         let half_edges = self.topology.edges().all().count();
+        let check_chunks = |len: usize, f: &(dyn Fn(usize, usize) -> bool + Sync)| -> bool {
+            const CHUNK: usize = 16_384;
+            par::map(len.div_ceil(CHUNK), |c| {
+                let start = c * CHUNK;
+                let end = (start + CHUNK).min(len);
+                f(start, end)
+            })
+            .into_iter()
+            .all(|ok| ok)
+        };
+        let dual_len = self.dual_vertices.len();
         let lengths_match = self.topology.len() == n
             && [
                 self.cell_position.len(),
@@ -713,47 +729,63 @@ impl WorldGraph {
             && self.edge_direction.len() == half_edges
             && self.cell_polygon_offsets.len() == n + 1
             && self.cell_polygon_offsets.first() == Some(&0)
-            && self.cell_polygon_offsets.windows(2).all(|w| w[0] <= w[1])
             && self.cell_polygon_offsets.last().map(|&o| o as usize)
                 == Some(self.cell_polygon_vertices.len())
-            && self
-                .cell_polygon_vertices
-                .iter()
-                .all(|&v| (v as usize) < self.dual_vertices.len());
+            && check_chunks(n, &|s, e| {
+                self.cell_polygon_offsets[s..=e]
+                    .windows(2)
+                    .all(|w| w[0] <= w[1])
+            })
+            && check_chunks(self.cell_polygon_vertices.len(), &|s, e| {
+                self.cell_polygon_vertices[s..e]
+                    .iter()
+                    .all(|&v| (v as usize) < dual_len)
+            });
         if !lengths_match {
             return Err(WorldgenError::DegenerateMesh(
                 "array lengths or indices do not match",
             ));
         }
-        let finite = [
-            &self.edge_direction,
-            &self.cell_position,
-            &self.cell_normal,
-            &self.cell_tangent_east,
-            &self.cell_tangent_north,
-            &self.dual_vertices,
-        ]
-        .iter()
-        .all(|field| field.iter().all(|v| v.is_finite()))
-            && self.cell_latitude.iter().all(|l| l.is_finite());
+        let finite_vec3 = |field: &[Vec3]| {
+            check_chunks(field.len(), &|s, e| {
+                field[s..e].iter().all(|v| v.is_finite())
+            })
+        };
+        let finite = finite_vec3(&self.edge_direction)
+            && finite_vec3(&self.cell_position)
+            && finite_vec3(&self.cell_normal)
+            && finite_vec3(&self.cell_tangent_east)
+            && finite_vec3(&self.cell_tangent_north)
+            && finite_vec3(&self.dual_vertices)
+            && check_chunks(self.cell_latitude.len(), &|s, e| {
+                self.cell_latitude[s..e].iter().all(|l| l.is_finite())
+            });
         if !finite {
             return Err(WorldgenError::DegenerateMesh("a value is not finite"));
         }
-        if !self.cell_area.iter().all(|&a| a > 0.0 && a.is_finite()) {
+        if !check_chunks(self.cell_area.len(), &|s, e| {
+            self.cell_area[s..e]
+                .iter()
+                .all(|&a| a > 0.0 && a.is_finite())
+        }) {
             return Err(WorldgenError::DegenerateMesh(
                 "a cell has a non-positive area",
             ));
         }
-        if !self.edge_distance.iter().all(|&d| d > 0.0 && d.is_finite()) {
+        if !check_chunks(self.edge_distance.len(), &|s, e| {
+            self.edge_distance[s..e]
+                .iter()
+                .all(|&d| d > 0.0 && d.is_finite())
+        }) {
             return Err(WorldgenError::DegenerateMesh(
                 "two neighbors have a non-positive distance",
             ));
         }
-        if !self
-            .edge_shared_length
-            .iter()
-            .all(|&l| l > 0.0 && l.is_finite())
-        {
+        if !check_chunks(self.edge_shared_length.len(), &|s, e| {
+            self.edge_shared_length[s..e]
+                .iter()
+                .all(|&l| l > 0.0 && l.is_finite())
+        }) {
             return Err(WorldgenError::DegenerateMesh(
                 "two neighbors share a degenerate side",
             ));

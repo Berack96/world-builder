@@ -8,7 +8,7 @@ use bergraph::VertexId;
 use bergraph::graph_visit::PriorityFlood;
 
 use super::{NONE, Water, sortable};
-use crate::{CellId, WorldGraph};
+use crate::{CellId, WorldGraph, par};
 
 /// Drainage of one pass: the flood and the lakes its water balance keeps.
 pub(super) struct Drainage {
@@ -76,14 +76,12 @@ pub(super) fn drain(
         };
         // Ocean cells surrounded by seeds flood nothing, so the flood leaves them out.
         let is_seed = |i: usize| water.is_ocean[i] || lake[i] != NONE;
-        let keep: Vec<bool> = (0..n)
-            .map(|i| {
-                !water.is_ocean[i]
-                    || graph
-                        .neighbors(CellId(i as u32))
-                        .any(|(_, j)| !is_seed(j.0 as usize))
-            })
-            .collect();
+        let keep: Vec<bool> = par::map(n, |i| {
+            !water.is_ocean[i]
+                || graph
+                    .neighbors(CellId(i as u32))
+                    .any(|(_, j)| !is_seed(j.0 as usize))
+        });
         let view = graph
             .topology()
             .filtered_view(|v, _| keep[v.id()], |_| true);

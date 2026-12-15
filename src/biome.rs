@@ -4,7 +4,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::{CellId, ClimateLayer, ElevationLayer, HydrologyLayer, WorldGraph, WorldgenError};
+use crate::{CellId, ClimateLayer, ElevationLayer, HydrologyLayer, WorldGraph, WorldgenError, par};
 
 /// Kind of surface a biome covers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -190,51 +190,93 @@ impl BiomeLayer {
                 reason: "were generated on another graph",
             });
         }
-        let surface: Vec<Surface> = (0..n)
-            .map(|i| {
-                if elevation.cell_is_ocean()[i] {
-                    Surface::Ocean
-                } else if hydrology.cell_lake()[i].is_some() {
-                    Surface::Lake
-                } else {
-                    Surface::Land
-                }
-            })
-            .collect();
-        let mut cell_biome = Vec::with_capacity(n);
-        for (i, &kind) in surface.iter().enumerate() {
-            let values = [
-                climate.cell_temperature()[i],
-                climate.cell_humidity()[i],
-                hydrology.cell_elevation()[i],
-            ];
+        let is_ocean = elevation.cell_is_ocean();
+        let lakes = hydrology.cell_lake();
+        let surface: Vec<Surface> = par::map(n, |i| {
+            if is_ocean[i] {
+                Surface::Ocean
+            } else if lakes[i].is_some() {
+                Surface::Lake
+            } else {
+                Surface::Land
+            }
+        });
+        // Pre-group biomes by accepted surface and precompute range midpoints.
+        struct PreparedBiome {
+            id: u16,
+            ranges: [[f32; 2]; 3],
+            mids: [f32; 3],
+        }
+        let prepare = |kind: Surface| -> Vec<PreparedBiome> {
+            config
+                .biomes
+                .iter()
+                .enumerate()
+                .filter(|(_, b)| b.surface.accepts(kind))
+                .map(|(k, b)| {
+                    let ranges = [b.temperature, b.humidity, b.elevation];
+                    let mids = [
+                        0.5 * (ranges[0][0] + ranges[0][1]),
+                        0.5 * (ranges[1][0] + ranges[1][1]),
+                        0.5 * (ranges[2][0] + ranges[2][1]),
+                    ];
+                    PreparedBiome {
+                        id: k as u16,
+                        ranges,
+                        mids,
+                    }
+                })
+                .collect()
+        };
+        let by_surface = [
+            prepare(Surface::Land),
+            prepare(Surface::Ocean),
+            prepare(Surface::Lake),
+        ];
+        let temps = climate.cell_temperature();
+        let hums = climate.cell_humidity();
+        let elevs = hydrology.cell_elevation();
+        let matched: Vec<Option<u16>> = par::map(n, |i| {
+            let group = match surface[i] {
+                Surface::Land => &by_surface[0],
+                Surface::Ocean => &by_surface[1],
+                Surface::Lake => &by_surface[2],
+                Surface::Any => unreachable!(),
+            };
+            let values = [temps[i], hums[i], elevs[i]];
             let mut best: Option<(u16, [f32; 3])> = None;
-            for (k, biome) in config.biomes.iter().enumerate() {
-                let ranges = [biome.temperature, biome.humidity, biome.elevation];
-                if !biome.surface.accepts(kind)
-                    || !ranges
-                        .iter()
-                        .zip(values)
-                        .all(|(r, v)| r[0] <= v && v <= r[1])
+            for b in group {
+                if values[0] < b.ranges[0][0]
+                    || values[0] > b.ranges[0][1]
+                    || values[1] < b.ranges[1][0]
+                    || values[1] > b.ranges[1][1]
+                    || values[2] < b.ranges[2][0]
+                    || values[2] > b.ranges[2][1]
                 {
                     continue;
                 }
-                let key = std::array::from_fn(|a| {
-                    (values[a] - 0.5 * (ranges[a][0] + ranges[a][1])).abs()
-                });
-                let closer = best.is_none_or(|(_, b): (u16, [f32; 3])| {
-                    key.iter()
-                        .zip(b)
-                        .map(|(x, y)| x.total_cmp(&y))
-                        .find(|o| o.is_ne())
-                        .is_some_and(|o| o.is_lt())
+                let key = [
+                    (values[0] - b.mids[0]).abs(),
+                    (values[1] - b.mids[1]).abs(),
+                    (values[2] - b.mids[2]).abs(),
+                ];
+                let closer = best.is_none_or(|(_, cur)| {
+                    key[0]
+                        .total_cmp(&cur[0])
+                        .then_with(|| key[1].total_cmp(&cur[1]))
+                        .then_with(|| key[2].total_cmp(&cur[2]))
+                        .is_lt()
                 });
                 if closer {
-                    best = Some((k as u16, key));
+                    best = Some((b.id, key));
                 }
             }
-            match best {
-                Some((k, _)) => cell_biome.push(k),
+            best.map(|(k, _)| k)
+        });
+        let mut cell_biome = Vec::with_capacity(n);
+        for b in matched {
+            match b {
+                Some(k) => cell_biome.push(k),
                 None => {
                     return Err(WorldgenError::InvalidParameter {
                         name: "biomes",
@@ -262,40 +304,45 @@ impl BiomeLayer {
 /// in the next one if they come before it.
 fn smooth(graph: &WorldGraph, cell_biome: &mut [u16], surface: &[Surface], biomes: &[Biome]) {
     let n = cell_biome.len();
-    let mut active = vec![true; n];
-    let mut next_active = vec![false; n];
-    let mut counts: Vec<(u16, u32)> = Vec::new();
+    let words = n.div_ceil(64);
+    let mut active = vec![u64::MAX; words];
+    if !n.is_multiple_of(64) {
+        active[words - 1] = (1u64 << (n % 64)) - 1;
+    }
+    let mut next_active = vec![0u64; words];
+    let mut counts: Vec<(u16, u32)> = Vec::with_capacity(8);
     loop {
         let mut changed = false;
-        for i in 0..n {
-            if !active[i] {
-                continue;
-            }
-            active[i] = false;
-            counts.clear();
-            let mut degree = 0;
-            for (_, j) in graph.neighbors(CellId(i as u32)) {
-                degree += 1;
-                let b = cell_biome[j.0 as usize];
-                match counts.iter_mut().find(|(k, _)| *k == b) {
-                    Some((_, c)) => *c += 1,
-                    None => counts.push((b, 1)),
-                }
-            }
-            let majority = counts.iter().find(|&&(b, c)| {
-                2 * c > degree
-                    && b != cell_biome[i]
-                    && biomes[usize::from(b)].surface.accepts(surface[i])
-            });
-            if let Some(&(b, _)) = majority {
-                cell_biome[i] = b;
-                changed = true;
+        for w in 0..words {
+            while active[w] != 0 {
+                let i = w * 64 + active[w].trailing_zeros() as usize;
+                active[w] &= active[w] - 1;
+                counts.clear();
+                let mut degree = 0;
                 for (_, j) in graph.neighbors(CellId(i as u32)) {
-                    let j = j.0 as usize;
-                    if j > i {
-                        active[j] = true;
-                    } else {
-                        next_active[j] = true;
+                    degree += 1;
+                    let b = cell_biome[j.0 as usize];
+                    match counts.iter_mut().find(|(k, _)| *k == b) {
+                        Some((_, c)) => *c += 1,
+                        None => counts.push((b, 1)),
+                    }
+                }
+                let majority = counts.iter().find(|&&(b, c)| {
+                    2 * c > degree
+                        && b != cell_biome[i]
+                        && biomes[usize::from(b)].surface.accepts(surface[i])
+                });
+                if let Some(&(b, _)) = majority {
+                    cell_biome[i] = b;
+                    changed = true;
+                    for (_, j) in graph.neighbors(CellId(i as u32)) {
+                        let j = j.0 as usize;
+                        let (word, bit) = (j / 64, 1u64 << (j % 64));
+                        if j > i {
+                            active[word] |= bit;
+                        } else {
+                            next_active[word] |= bit;
+                        }
                     }
                 }
             }

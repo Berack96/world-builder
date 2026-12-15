@@ -8,37 +8,56 @@ use super::TectonicsConfig;
 use super::boundaries::Feature;
 use crate::{CellId, WorldGraph, par};
 
+#[inline]
 fn gaussian(x: f64) -> f64 {
     libm::exp(-x * x)
 }
 
+#[derive(Clone, Copy)]
+enum Shape {
+    Gaussian { width: f64 },
+    ShiftedGaussian { offset: f64, width: f64 },
+    Exponential { width: f64 },
+}
+
+impl Shape {
+    #[inline]
+    fn eval(self, d: f64) -> f64 {
+        match self {
+            Self::Gaussian { width } => gaussian(d / width),
+            Self::ShiftedGaussian { offset, width } => gaussian((d - offset) / width),
+            Self::Exponential { width } => libm::exp(-d / width),
+        }
+    }
+}
+
 /// Amplitude, profile over the distance and largest distance reached, per feature.
-fn profile(feature: Feature, config: &TectonicsConfig) -> (f64, Box<dyn Fn(f64) -> f64>, f64) {
+fn profile(feature: Feature, config: &TectonicsConfig) -> (f64, Shape, f64) {
     let w = |width: f32| f64::from(width);
     match feature {
         Feature::Collision => {
             let width = w(config.collision_width);
-            (1.0, Box::new(move |d| gaussian(d / width)), 3.0 * width)
+            (1.0, Shape::Gaussian { width }, 3.0 * width)
         }
         Feature::Arc => {
             let (offset, width) = (w(config.arc_offset), w(config.arc_width));
             (
                 0.7,
-                Box::new(move |d| gaussian((d - offset) / width)),
+                Shape::ShiftedGaussian { offset, width },
                 offset + 3.0 * width,
             )
         }
         Feature::Trench => {
             let width = w(config.trench_width);
-            (-0.8, Box::new(move |d| gaussian(d / width)), 3.0 * width)
+            (-0.8, Shape::Gaussian { width }, 3.0 * width)
         }
         Feature::Ridge => {
             let width = w(config.ridge_width);
-            (0.4, Box::new(move |d| libm::exp(-d / width)), 5.0 * width)
+            (0.4, Shape::Exponential { width }, 5.0 * width)
         }
         Feature::Rift => {
             let width = w(config.rift_width);
-            (-0.4, Box::new(move |d| gaussian(d / width)), 3.0 * width)
+            (-0.4, Shape::Gaussian { width }, 3.0 * width)
         }
     }
 }
@@ -82,7 +101,7 @@ pub(super) fn uplift(
             .into_iter()
             .map(|(vertex, at)| {
                 let s = f64::from(strength[at.source.id()]);
-                (vertex.id(), amplitude * s * shape(at.distance))
+                (vertex.id(), amplitude * s * shape.eval(at.distance))
             })
             .collect()
     });
