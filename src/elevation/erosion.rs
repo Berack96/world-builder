@@ -106,16 +106,21 @@ pub(super) fn erode(
                 .filtered_view(|v, _| keep[v.id()], |_| true);
             let seeds = coast.iter().map(|&i| VertexId::new(i as usize));
             order.clear();
-            for (v, flooded) in PriorityFlood
-                .visit(&view, seeds, |v| f64::from(elevation[v.id()]))
-                .expect("seeds are cells of the graph")
-            {
-                let i = v.id();
-                order.push(i as u32);
-                receiver[i] = flooded
-                    .from
-                    .map_or((NONE, 0.0), |u| (u.id() as u32, edge_to(graph, i, u.id())));
-            }
+            PriorityFlood
+                .visit_edges_each(
+                    &view,
+                    seeds,
+                    |v| f64::from(elevation[v.id()]),
+                    |v, flooded, edge_key| {
+                        let i = v.id();
+                        order.push(i as u32);
+                        receiver[i] = match (flooded.from, edge_key) {
+                            (Some(u), Some(key)) => (u.id() as u32, edges[key.id()]),
+                            _ => (NONE, 0.0),
+                        };
+                    },
+                )
+                .expect("seeds are cells of the graph");
         } else {
             // Every land cell now lies above its receiver, so its lowest neighbor is lower too.
             let heights = &*elevation;
@@ -251,15 +256,6 @@ fn transport(
         lowest_donor[j] = lowest_donor[j].min(elevation[i]);
         load[j] += q;
     }
-}
-
-/// Length of the side from cell `i` to its neighbor `j`.
-fn edge_to(graph: &WorldGraph, i: usize, j: usize) -> f32 {
-    graph
-        .neighbors(CellId(i as u32))
-        .find(|&(_, k)| k.0 as usize == j)
-        .map(|(edge, _)| graph.edge_distance()[edge.id()])
-        .expect("the flood reaches a cell from a neighbor")
 }
 
 /// Cells of the receiver forest, each after its receiver: depth-first from the roots over the

@@ -20,7 +20,7 @@ exclude = [
 ]
 
 [dependencies]
-bergraph = { version = "0.1.2", features = ["serde"] }
+bergraph = { git = "https://github.com/Berack96/bergraph", branch = "perf/streaming-visits-and-subgraphs", features = ["serde"] }
 delaunator = "1.1"
 glam = { version = "0.34", features = ["serde", "libm"] }
 libm = "0.2"

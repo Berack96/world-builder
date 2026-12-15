@@ -1,12 +1,14 @@
 //! Continental crust from noise and plates grown as a weighted, noise-warped Voronoi diagram.
 
+use bergraph::VertexId;
+use bergraph::graph_visit::MultiSourceDijkstra;
 use noise::{Fbm, MultiFractal, OpenSimplex};
 use rand_core::Rng;
 use rand_pcg::Pcg64;
 
 use super::TectonicsConfig;
 use crate::sample::{NoiseDomain, highest_frequency};
-use crate::{CellId, WorldGraph, par, quantile, seed};
+use crate::{WorldGraph, par, quantile, seed};
 
 /// Lowest factor the warp noise may scale an edge cost by, so that it never vanishes.
 const MIN_WARP_FACTOR: f64 = 0.05;
@@ -39,72 +41,6 @@ pub(super) fn continentality(
     };
     par::for_each_mut(&mut values, |_, v| *v -= threshold);
     values
-}
-
-/// 4-ary min-heap ordered by lowest cost, then lowest cell.
-struct MinHeap4 {
-    data: Vec<(f64, u32)>,
-}
-
-impl MinHeap4 {
-    fn with_capacity(cap: usize) -> Self {
-        Self {
-            data: Vec::with_capacity(cap),
-        }
-    }
-
-    #[inline]
-    fn less(a: (f64, u32), b: (f64, u32)) -> bool {
-        a.0 < b.0 || (a.0 == b.0 && a.1 < b.1)
-    }
-
-    #[inline]
-    fn push(&mut self, item: (f64, u32)) {
-        let mut idx = self.data.len();
-        self.data.push(item);
-        while idx > 0 {
-            let parent = (idx - 1) >> 2;
-            let p = self.data[parent];
-            if Self::less(item, p) {
-                self.data[idx] = p;
-                idx = parent;
-            } else {
-                break;
-            }
-        }
-        self.data[idx] = item;
-    }
-
-    #[inline]
-    fn pop(&mut self) -> Option<(f64, u32)> {
-        let top = *self.data.first()?;
-        let last = self.data.pop().expect("non-empty");
-        let len = self.data.len();
-        if len > 0 {
-            let mut idx = 0;
-            loop {
-                let first = (idx << 2) + 1;
-                if first >= len {
-                    break;
-                }
-                let mut best = first;
-                let end = (first + 4).min(len);
-                for c in (first + 1)..end {
-                    if Self::less(self.data[c], self.data[best]) {
-                        best = c;
-                    }
-                }
-                if Self::less(self.data[best], last) {
-                    self.data[idx] = self.data[best];
-                    idx = best;
-                } else {
-                    break;
-                }
-            }
-            self.data[idx] = last;
-        }
-        Some(top)
-    }
 }
 
 /// Random draws for [`grow_plates`], taken sequentially from `rng`.
@@ -154,13 +90,9 @@ pub(super) fn grow_plates(
     setup: PlateSetup,
 ) -> Vec<u16> {
     let n = graph.cell_count() as usize;
-    let mut plate = vec![u16::MAX; n];
-    let mut cost = vec![f64::INFINITY; n];
-    let mut heap = MinHeap4::with_capacity(n / 8 + config.plate_count as usize);
-    for (id, cell) in setup.seed_cells.into_iter().enumerate() {
-        plate[cell as usize] = id as u16;
-        cost[cell as usize] = 0.0;
-        heap.push((0.0, cell));
+    let mut plate_of_seed = vec![u16::MAX; n];
+    for (id, &cell) in setup.seed_cells.iter().enumerate() {
+        plate_of_seed[cell as usize] = id as u16;
     }
     let weights = setup.weights;
 
@@ -174,22 +106,19 @@ pub(super) fn grow_plates(
     });
 
     let edge_distance = graph.edge_distance();
-    while let Some((current, cell)) = heap.pop() {
-        if current > cost[cell as usize] {
-            continue;
-        }
-        let owner = plate[cell as usize];
-        let weight = weights[owner as usize];
-        for (edge, next) in graph.neighbors(CellId(cell)) {
-            let j = next.0 as usize;
-            let step = f64::from(edge_distance[edge.id()]) * warp_factor[j] / weight;
-            let next_cost = current + step;
-            if next_cost < cost[j] {
-                cost[j] = next_cost;
-                plate[j] = owner;
-                heap.push((next_cost, next.0));
-            }
-        }
-    }
+    let mut plate = vec![u16::MAX; n];
+    MultiSourceDijkstra::new(f64::INFINITY)
+        .visit_by_source_each(
+            graph.topology(),
+            setup.seed_cells.iter().map(|&c| VertexId::new(c as usize)),
+            |edge, source| {
+                let weight = weights[plate_of_seed[source.id()] as usize];
+                f64::from(edge_distance[edge.key.id()]) * warp_factor[edge.to.id()] / weight
+            },
+            |vertex, at| {
+                plate[vertex.id()] = plate_of_seed[at.source.id()];
+            },
+        )
+        .expect("plate seeds are cells of the graph");
     plate
 }
