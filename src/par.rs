@@ -47,3 +47,17 @@ pub(crate) fn join<A: Send, B: Send>(
         (a(), b())
     }
 }
+
+/// Sorts `items` in place, on several threads with the `parallel` feature. Callers must ensure
+/// keys are unique (or equal keys are indistinguishable) so the result does not depend on threads.
+pub(crate) fn sort_unstable<T: Ord + Send>(items: &mut [T]) {
+    #[cfg(feature = "parallel")]
+    {
+        use rayon::prelude::*;
+        items.par_sort_unstable();
+    }
+    #[cfg(not(feature = "parallel"))]
+    {
+        items.sort_unstable();
+    }
+}

@@ -7,8 +7,8 @@ use rand_core::SeedableRng;
 use rand_pcg::Pcg64;
 
 use super::{dual, flat, goldberg};
-use crate::WorldgenError;
 use crate::seed::unit;
+use crate::{WorldgenError, par};
 
 /// Generators of a `VoronoiSphere` and their counterclockwise Delaunay triangles, in Z-order:
 /// a perturbed Fibonacci lattice of `count` points, relaxed `lloyd_iterations` times.
@@ -21,23 +21,26 @@ pub(super) fn sphere(
     // A fifth of the mean spacing keeps the perturbed points apart.
     let radius = 0.2 * libm::sqrt(4.0 * core::f64::consts::PI / count as f64);
     let mut rng = Pcg64::seed_from_u64(seed);
-    let mut points: Vec<DVec3> = (0..count)
-        .map(|k| {
-            let y = 1.0 - (2 * k + 1) as f64 / count as f64;
-            let r = libm::sqrt(1.0 - y * y);
-            let angle = k as f64 * golden_angle;
-            let p = DVec3::new(r * libm::cos(angle), y, r * libm::sin(angle));
+    let offsets: Vec<(f64, f64)> = (0..count)
+        .map(|_| {
             // Uniform offset in the unit disc, by rejection in the square.
-            let (dx, dy) = loop {
+            loop {
                 let (dx, dy) = (2.0 * unit(&mut rng) - 1.0, 2.0 * unit(&mut rng) - 1.0);
                 if dx * dx + dy * dy <= 1.0 {
                     break (dx, dy);
                 }
-            };
-            let (tangent, bitangent) = dual::tangent_frame(p);
-            (p + radius * (dx * tangent + dy * bitangent)).normalize()
+            }
         })
         .collect();
+    let mut points: Vec<DVec3> = par::map(count, |k| {
+        let y = 1.0 - (2 * k + 1) as f64 / count as f64;
+        let r = libm::sqrt(1.0 - y * y);
+        let angle = k as f64 * golden_angle;
+        let p = DVec3::new(r * libm::cos(angle), y, r * libm::sin(angle));
+        let (dx, dy) = offsets[k];
+        let (tangent, bitangent) = dual::tangent_frame(p);
+        (p + radius * (dx * tangent + dy * bitangent)).normalize()
+    });
     // Lloyd steps on the points in Z-order for memory locality, point 0 kept first as the
     // projection pole; the centroids do not depend on the numbering.
     let mut order = goldberg::z_order_permutation(&points);
@@ -84,11 +87,17 @@ pub(super) fn sphere(
 /// Triangles in order of their corners, each starting at its lowest one: a canonical order,
 /// and one with memory locality on points in Z-order.
 fn sort_triangles(triangles: &mut [[u32; 3]]) {
-    for t in triangles.iter_mut() {
-        let lowest = (0..3).min_by_key(|&k| t[k]).unwrap_or(0);
+    par::for_each_mut(triangles, |_, t| {
+        let lowest = if t[0] <= t[1] && t[0] <= t[2] {
+            0
+        } else if t[1] <= t[2] {
+            1
+        } else {
+            2
+        };
         t.rotate_left(lowest);
-    }
-    triangles.sort_unstable();
+    });
+    par::sort_unstable(triangles);
 }
 
 /// No neighbor across a side.
@@ -123,34 +132,36 @@ impl Triangulation {
             next[v as usize] += 1;
         }
         let corner = |h: u32| triangles[h as usize / 3][h as usize % 3];
-        let twin = (0..3 * triangles.len() as u32)
-            .map(|h| {
-                let (from, to) = (corner(h), corner(after(h)));
-                leaving[offsets[to as usize] as usize..offsets[to as usize + 1] as usize]
-                    .iter()
-                    .copied()
-                    .find(|&g| corner(after(g)) == from)
-                    .unwrap_or(NONE)
-            })
-            .collect();
+        let twin = par::map(3 * triangles.len(), |h| {
+            let h = h as u32;
+            let (from, to) = (corner(h), corner(after(h)));
+            leaving[offsets[to as usize] as usize..offsets[to as usize + 1] as usize]
+                .iter()
+                .copied()
+                .find(|&g| corner(after(g)) == from)
+                .unwrap_or(NONE)
+        });
         Self { triangles, twin }
     }
 
     /// The same triangulation with the triangles in the order of [`sort_triangles`].
     fn sorted(self) -> Self {
-        let lowest = |t: [u32; 3]| (0..3).min_by_key(|&k| t[k]).unwrap_or(0);
-        let mut order: Vec<([u32; 3], u32)> = self
-            .triangles
-            .iter()
-            .enumerate()
-            .map(|(i, &t)| {
-                let mut t = t;
-                let k = lowest(t);
-                t.rotate_left(k);
-                (t, i as u32)
-            })
-            .collect();
-        order.sort_unstable();
+        let lowest = |t: [u32; 3]| {
+            if t[0] <= t[1] && t[0] <= t[2] {
+                0
+            } else if t[1] <= t[2] {
+                1
+            } else {
+                2
+            }
+        };
+        let mut order: Vec<([u32; 3], u32)> = par::map(self.triangles.len(), |i| {
+            let mut t = self.triangles[i];
+            let k = lowest(t);
+            t.rotate_left(k);
+            (t, i as u32)
+        });
+        par::sort_unstable(&mut order);
         // Old half-edge 3t + k is new half-edge 3 position(t) + k - lowest(t).
         let mut base = vec![0u32; self.triangles.len()];
         for (new, &(_, old)) in order.iter().enumerate() {
@@ -174,17 +185,48 @@ impl Triangulation {
     /// flips do not settle.
     fn flip_to_delaunay(
         &mut self,
-        inside: impl Fn([u32; 4]) -> bool,
-        ccw: impl Fn([u32; 3]) -> bool,
+        inside: impl Fn([u32; 4]) -> bool + Sync,
+        ccw: impl Fn([u32; 3]) -> bool + Sync,
     ) -> bool {
         let Self { triangles, twin } = self;
-        if !triangles.iter().all(|&t| ccw(t)) {
+        const CHUNK: usize = 8192;
+        let all_ccw = par::map(triangles.len().div_ceil(CHUNK), |c| {
+            let start = c * CHUNK;
+            let end = (start + CHUNK).min(triangles.len());
+            triangles[start..end].iter().all(|&t| ccw(t))
+        })
+        .into_iter()
+        .all(|ok| ok);
+        if !all_ccw {
             return false;
         }
         let corner = |t: &[[u32; 3]], h: u32| t[h as usize / 3][h as usize % 3];
-        let mut stack: Vec<u32> = (0..twin.len() as u32)
-            .filter(|&h| h < twin[h as usize])
-            .collect();
+        // Filter in parallel to only the edges that currently fail the Delaunay test.
+        let mut stack: Vec<u32> = par::map(twin.len().div_ceil(CHUNK), |c| {
+            let start = c * CHUNK;
+            let end = (start + CHUNK).min(twin.len());
+            let mut bad = Vec::new();
+            for h in start as u32..end as u32 {
+                let o = twin[h as usize];
+                if o == NONE || h >= o {
+                    continue;
+                }
+                let (h1, h2, o2) = (after(h), after(after(h)), after(after(o)));
+                let (a, b, c, d) = (
+                    corner(triangles, h),
+                    corner(triangles, h1),
+                    corner(triangles, h2),
+                    corner(triangles, o2),
+                );
+                if inside([a, b, c, d]) {
+                    bad.push(h);
+                }
+            }
+            bad
+        })
+        .into_iter()
+        .flatten()
+        .collect();
         let mut budget = 4 * triangles.len();
         while let Some(h) = stack.pop() {
             let o = twin[h as usize];
@@ -613,7 +655,7 @@ fn flat_delaunay(
             [t[first], t[(first + 1) % 3], t[(first + 2) % 3]]
         })
         .collect();
-    triangles.sort_unstable();
+    par::sort_unstable(&mut triangles);
     triangles.dedup();
     let border = boundary.iter().filter(|&&b| b).count();
     if triangles.len() != euler(n, border, period)

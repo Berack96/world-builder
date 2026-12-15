@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 use glam::DVec3;
 
 use super::{BoundaryKind, Motion, TectonicsConfig};
-use crate::{CellId, EdgeId, WorldGraph};
+use crate::{CellId, EdgeId, WorldGraph, par};
 
 /// Landforms raised or lowered along margins, indexing [`Margins::sources`].
 #[derive(Debug, Clone, Copy)]
@@ -88,11 +88,32 @@ pub(super) fn classify(
     };
     let pair = |a: u16, b: u16| (a.min(b), a.max(b));
 
+    // Find margin cells in parallel, then accumulate sums and classify only those cells.
+    const CHUNK: usize = 8192;
+    let margin_cells: Vec<u32> = par::map((n as usize).div_ceil(CHUNK), |c| {
+        let start = c * CHUNK;
+        let end = (start + CHUNK).min(n as usize);
+        let mut found = Vec::new();
+        for i in start..end {
+            let p = plate[i];
+            if graph
+                .neighbors(CellId(i as u32))
+                .any(|(_, j)| plate[j.0 as usize] != p)
+            {
+                found.push(i as u32);
+            }
+        }
+        found
+    })
+    .into_iter()
+    .flatten()
+    .collect();
+
     // Sum of the margin cell positions on each side of every plate pair.
     // shortcut: one centroid per side, so two plates touching along disjoint stretches get one
     // classification for all of them; split by connected margin stretch if that shows.
     let mut sums: BTreeMap<(u16, u16), [DVec3; 2]> = BTreeMap::new();
-    for i in 0..n {
+    for &i in &margin_cells {
         let p = plate[i as usize];
         for (e, j) in graph.neighbors(CellId(i)) {
             let q = plate[j.0 as usize];
@@ -128,9 +149,10 @@ pub(super) fn classify(
         .collect();
 
     let mut cell_boundary = vec![None; n as usize];
-    let mut strength = [(); 5].map(|_| vec![0.0f32; n as usize]);
-    for i in 0..n {
+    let mut sources: [Vec<(CellId, f32)>; 5] = std::array::from_fn(|_| Vec::new());
+    for &i in &margin_cells {
         let (p, cell) = (plate[i as usize], CellId(i));
+        let mut cell_strength = [0.0f32; 5];
         for (_, j) in graph.neighbors(cell) {
             let q = plate[j.0 as usize];
             if p == q {
@@ -151,19 +173,16 @@ pub(super) fn classify(
                     (false, false) => Feature::Arc,
                 },
             };
-            let slot = &mut strength[feature as usize][i as usize];
+            let slot = &mut cell_strength[feature as usize];
             *slot = slot.max(s);
+        }
+        for (f, &s) in cell_strength.iter().enumerate() {
+            if s > 0.0 {
+                sources[f].push((cell, s));
+            }
         }
     }
 
-    let sources = strength.map(|values| {
-        values
-            .iter()
-            .enumerate()
-            .filter(|&(_, &s)| s > 0.0)
-            .map(|(i, &s)| (CellId(i as u32), s))
-            .collect()
-    });
     Margins {
         cell_boundary,
         sources,

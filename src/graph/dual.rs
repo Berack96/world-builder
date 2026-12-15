@@ -9,8 +9,10 @@ use crate::{WorldgenError, par};
 pub(super) struct Mesh {
     pub points: Vec<DVec3>,
     pub corners: Vec<DVec3>,
+    /// CSR offsets into `polygon_vertices` for each cell polygon.
+    pub polygon_offsets: Vec<u32>,
     /// Corners of each cell polygon, counterclockwise seen from outside.
-    pub polygons: Vec<Vec<u32>>,
+    pub polygon_vertices: Vec<u32>,
     /// Undirected edges `[a, b, x, y]`: cells `a < b`, corners `x` and `y` of their shared side.
     pub edges: Vec<[u32; 4]>,
 }
@@ -18,7 +20,7 @@ pub(super) struct Mesh {
 /// Voronoi dual of a spherical Delaunay triangulation with counterclockwise triangles.
 pub(super) fn voronoi(points: Vec<DVec3>, triangles: &[[u32; 3]]) -> Result<Mesh, WorldgenError> {
     let corners = circumcenters(&points, triangles);
-    let polygons = polygons(&points, triangles, &corners);
+    let (polygon_offsets, polygon_vertices) = polygons(&points, triangles, &corners);
 
     // Delaunay: the far vertex of the opposite triangle lies outside the circumcircle of `t`.
     let delaunay = |t: u32, opposite: u32, a: u32, b: u32| {
@@ -32,38 +34,59 @@ pub(super) fn voronoi(points: Vec<DVec3>, triangles: &[[u32; 3]]) -> Result<Mesh
 
     // The half-edges of each point come from the triangles around it: `a -> b` is on the left
     // of the triangle where `b` follows `a`, and `b -> a` of the one where `b` precedes it.
-    let mut edges = Vec::with_capacity(3 * triangles.len() / 2);
-    let mut out: Vec<(u32, u32)> = Vec::new();
-    for (a, fan) in polygons.iter().enumerate() {
-        let a = a as u32;
-        let around = |t: u32, step: usize| {
-            let triangle = triangles[t as usize];
-            let k = triangle.iter().position(|&v| v == a).unwrap_or(0);
-            triangle[(k + step) % 3]
-        };
-        out.clear();
-        out.extend(
-            fan.iter()
-                .map(|&t| (around(t, 1), t))
-                .filter(|&(b, _)| a < b),
-        );
-        out.sort_unstable();
-        for &(b, t) in &out {
-            let opposite = fan.iter().copied().find(|&o| around(o, 2) == b).ok_or(
-                WorldgenError::DegenerateMesh("an edge borders one triangle only"),
-            )?;
-            if !(delaunay(t, opposite, a, b) && delaunay(opposite, t, b, a)) {
-                return Err(WorldgenError::DegenerateMesh(
-                    "the triangulation is not Delaunay",
-                ));
+    let n = points.len();
+    const CHUNK: usize = 4096;
+    let chunks: Vec<Result<Vec<[u32; 4]>, WorldgenError>> = par::map(n.div_ceil(CHUNK), |chunk| {
+        let start = chunk * CHUNK;
+        let end = (start + CHUNK).min(n);
+        let mut chunk_edges = Vec::with_capacity((end - start) * 3);
+        let mut out: Vec<(u32, u32)> = Vec::with_capacity(8);
+        for a in start..end {
+            let fan =
+                &polygon_vertices[polygon_offsets[a] as usize..polygon_offsets[a + 1] as usize];
+            let a = a as u32;
+            let around = |t: u32, step: usize| {
+                let triangle = triangles[t as usize];
+                let k = if triangle[0] == a {
+                    0
+                } else if triangle[1] == a {
+                    1
+                } else {
+                    2
+                };
+                triangle[(k + step) % 3]
+            };
+            out.clear();
+            out.extend(
+                fan.iter()
+                    .map(|&t| (around(t, 1), t))
+                    .filter(|&(b, _)| a < b),
+            );
+            out.sort_unstable();
+            for &(b, t) in &out {
+                let opposite = fan.iter().copied().find(|&o| around(o, 2) == b).ok_or(
+                    WorldgenError::DegenerateMesh("an edge borders one triangle only"),
+                )?;
+                if !(delaunay(t, opposite, a, b) && delaunay(opposite, t, b, a)) {
+                    return Err(WorldgenError::DegenerateMesh(
+                        "the triangulation is not Delaunay",
+                    ));
+                }
+                chunk_edges.push([a, b, t, opposite]);
             }
-            edges.push([a, b, t, opposite]);
         }
+        Ok(chunk_edges)
+    });
+
+    let mut edges = Vec::with_capacity(3 * triangles.len() / 2);
+    for chunk in chunks {
+        edges.extend(chunk?);
     }
     Ok(Mesh {
         points,
         corners,
-        polygons,
+        polygon_offsets,
+        polygon_vertices,
         edges,
     })
 }
@@ -131,37 +154,79 @@ pub(super) fn tangent_frame(n: DVec3) -> (DVec3, DVec3) {
 }
 
 /// Triangles around each point, ordered counterclockwise seen from outside: their
-/// circumcenters are the corners of the point's Voronoi polygon.
+/// circumcenters are the corners of the point's Voronoi polygon, returned in CSR layout.
 pub(super) fn polygons(
     points: &[DVec3],
     triangles: &[[u32; 3]],
     centers: &[DVec3],
-) -> Vec<Vec<u32>> {
-    let mut polygons = vec![Vec::with_capacity(6); points.len()];
-    for (t, triangle) in triangles.iter().enumerate() {
-        for &vertex in triangle {
-            polygons[vertex as usize].push(t as u32);
+) -> (Vec<u32>, Vec<u32>) {
+    let n = points.len();
+    let mut offsets = vec![0u32; n + 1];
+    for triangle in triangles {
+        for &v in triangle {
+            offsets[v as usize + 1] += 1;
         }
     }
-    par::for_each_mut(&mut polygons, |i, polygon| {
-        sort_around(points[i], polygon, centers);
+    for k in 0..n {
+        offsets[k + 1] += offsets[k];
+    }
+    let mut vertices = vec![0u32; offsets[n] as usize];
+    let mut next = offsets.clone();
+    for (t, triangle) in triangles.iter().enumerate() {
+        for &v in triangle {
+            vertices[next[v as usize] as usize] = t as u32;
+            next[v as usize] += 1;
+        }
+    }
+    const CHUNK: usize = 4096;
+    let mut slices: Vec<(usize, usize, &mut [u32])> = Vec::with_capacity(n.div_ceil(CHUNK));
+    let mut rest = vertices.as_mut_slice();
+    let mut start = 0;
+    while start < n {
+        let end = (start + CHUNK).min(n);
+        let len = (offsets[end] - offsets[start]) as usize;
+        let (head, tail) = rest.split_at_mut(len);
+        slices.push((start, end, head));
+        rest = tail;
+        start = end;
+    }
+    par::for_each_mut(&mut slices, |_, (start, end, chunk)| {
+        let base = offsets[*start] as usize;
+        for i in *start..*end {
+            let lo = offsets[i] as usize - base;
+            let hi = offsets[i + 1] as usize - base;
+            sort_around(points[i], &mut chunk[lo..hi], centers);
+        }
     });
-    polygons
+    (offsets, vertices)
 }
 
 /// Sorts the triangles around `point` counterclockwise seen from outside, by the angle of their
 /// circumcenters and then by id.
-fn sort_around(point: DVec3, polygon: &mut Vec<u32>, centers: &[DVec3]) {
+fn sort_around(point: DVec3, polygon: &mut [u32], centers: &[DVec3]) {
     let (tangent, bitangent) = tangent_frame(point);
     let angle = |t: u32| {
         let v = centers[t as usize] - point;
         pseudo_angle(v.dot(bitangent), v.dot(tangent))
     };
-    // Each angle computed once, not at every comparison.
-    let mut keyed: Vec<(f64, u32)> = polygon.iter().map(|&t| (angle(t), t)).collect();
-    keyed.sort_unstable_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
-    polygon.clear();
-    polygon.extend(keyed.iter().map(|&(_, t)| t));
+    let cmp = |a: &(f64, u32), b: &(f64, u32)| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1));
+    let len = polygon.len();
+    if len <= 16 {
+        let mut keyed = [(0.0f64, 0u32); 16];
+        for (slot, &t) in keyed[..len].iter_mut().zip(polygon.iter()) {
+            *slot = (angle(t), t);
+        }
+        keyed[..len].sort_unstable_by(cmp);
+        for (dst, &(_, t)) in polygon.iter_mut().zip(&keyed[..len]) {
+            *dst = t;
+        }
+    } else {
+        let mut keyed: Vec<(f64, u32)> = polygon.iter().map(|&t| (angle(t), t)).collect();
+        keyed.sort_unstable_by(cmp);
+        for (dst, &(_, t)) in polygon.iter_mut().zip(&keyed) {
+            *dst = t;
+        }
+    }
 }
 
 /// One Lloyd iteration: moves each point to the centroid of its Voronoi polygon.
@@ -186,9 +251,17 @@ pub(super) fn relax(points: &mut [DVec3], triangles: &[[u32; 3]]) {
         }
     }
     par::for_each_mut(points, |i, point| {
-        let mut polygon = fans[offsets[i] as usize..offsets[i + 1] as usize].to_vec();
-        sort_around(*point, &mut polygon, &centers);
-        *point = area_and_centroid(*point, &polygon, &centers).1;
+        let fan = &fans[offsets[i] as usize..offsets[i + 1] as usize];
+        if fan.len() <= 16 {
+            let mut buf = [0u32; 16];
+            buf[..fan.len()].copy_from_slice(fan);
+            sort_around(*point, &mut buf[..fan.len()], &centers);
+            *point = area_and_centroid(*point, &buf[..fan.len()], &centers).1;
+        } else {
+            let mut polygon = fan.to_vec();
+            sort_around(*point, &mut polygon, &centers);
+            *point = area_and_centroid(*point, &polygon, &centers).1;
+        }
     });
 }
 

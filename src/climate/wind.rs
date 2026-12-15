@@ -4,7 +4,7 @@
 use glam::Vec3;
 
 use super::ClimateConfig;
-use crate::{CellId, WorldGraph};
+use crate::{CellId, WorldGraph, par};
 
 /// sin(30°): the longest turn added to the unit wind, however sharp the coastal contrast gets.
 const MAX_THERMAL_TURN: f32 = 0.5;
@@ -58,26 +58,27 @@ pub(super) fn winds(
     latitude: &[f32],
     land_height: &[f32],
 ) -> Vec<Vec3> {
-    (0..graph.cell_count() as usize)
-        .map(|i| {
-            let (east, north) = prevailing(latitude[i], config);
-            let zonal_wind =
-                east * graph.cell_tangent_east()[i] + north * graph.cell_tangent_north()[i];
-            let mut terrain = Vec3::ZERO;
-            for (edge, j) in graph.neighbors(CellId(i as u32)) {
-                terrain += graph.edge_direction()[edge.id()]
-                    * (land_height[i] - land_height[j.0 as usize]);
-            }
-            let blended = zonal_wind + config.wind_terrain_deflection * terrain.normalize_or_zero();
-            let normal = graph.cell_normal()[i];
-            let tangent = (blended - blended.dot(normal) * normal).normalize_or_zero();
-            if tangent == Vec3::ZERO {
-                zonal_wind.normalize_or_zero()
-            } else {
-                tangent
-            }
-        })
-        .collect()
+    let east_basis = graph.cell_tangent_east();
+    let north_basis = graph.cell_tangent_north();
+    let normals = graph.cell_normal();
+    let edge_dir = graph.edge_direction();
+    par::map(graph.cell_count() as usize, |i| {
+        let (east, north) = prevailing(latitude[i], config);
+        let zonal_wind = east * east_basis[i] + north * north_basis[i];
+        let mut terrain = Vec3::ZERO;
+        let hi = land_height[i];
+        for (edge, j) in graph.neighbors(CellId(i as u32)) {
+            terrain += edge_dir[edge.id()] * (hi - land_height[j.0 as usize]);
+        }
+        let blended = zonal_wind + config.wind_terrain_deflection * terrain.normalize_or_zero();
+        let normal = normals[i];
+        let tangent = (blended - blended.dot(normal) * normal).normalize_or_zero();
+        if tangent == Vec3::ZERO {
+            zonal_wind.normalize_or_zero()
+        } else {
+            tangent
+        }
+    })
 }
 
 /// `wind` turned towards warmer surface: the finite volume gradient of `anomaly`, the surface
@@ -91,24 +92,25 @@ pub(super) fn thermal(
 ) -> Vec<Vec3> {
     let scale =
         config.thermal_wind_strength / (config.temperature_equator - config.temperature_pole).abs();
-    (0..wind.len())
-        .map(|i| {
-            let mut gradient = Vec3::ZERO;
-            for (edge, j) in graph.neighbors(CellId(i as u32)) {
-                gradient += graph.edge_direction()[edge.id()]
-                    * (graph.edge_shared_length()[edge.id()]
-                        * 0.5
-                        * (anomaly[j.0 as usize] - anomaly[i]));
-            }
-            let turn = (scale * gradient / graph.cell_area()[i]).clamp_length_max(MAX_THERMAL_TURN);
-            let blended = wind[i] + turn;
-            let normal = graph.cell_normal()[i];
-            let tangent = (blended - blended.dot(normal) * normal).normalize_or_zero();
-            if tangent == Vec3::ZERO {
-                wind[i]
-            } else {
-                tangent
-            }
-        })
-        .collect()
+    let edge_dir = graph.edge_direction();
+    let shared = graph.edge_shared_length();
+    let areas = graph.cell_area();
+    let normals = graph.cell_normal();
+    par::map(wind.len(), |i| {
+        let mut gradient = Vec3::ZERO;
+        let ai = anomaly[i];
+        for (edge, j) in graph.neighbors(CellId(i as u32)) {
+            gradient +=
+                edge_dir[edge.id()] * (shared[edge.id()] * 0.5 * (anomaly[j.0 as usize] - ai));
+        }
+        let turn = (scale * gradient / areas[i]).clamp_length_max(MAX_THERMAL_TURN);
+        let blended = wind[i] + turn;
+        let normal = normals[i];
+        let tangent = (blended - blended.dot(normal) * normal).normalize_or_zero();
+        if tangent == Vec3::ZERO {
+            wind[i]
+        } else {
+            tangent
+        }
+    })
 }

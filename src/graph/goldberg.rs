@@ -28,9 +28,9 @@ pub(super) fn generate(
     }
     // Point 0 is an icosahedron corner, so a pentagon.
     let north = points[0];
-    for point in &mut points {
+    par::for_each_mut(&mut points, |_, point| {
         *point = rotate_to_north(north, *point);
-    }
+    });
     z_order(points, triangles)
 }
 
@@ -68,17 +68,19 @@ fn rotate_to_north(from: DVec3, v: DVec3) -> DVec3 {
 }
 
 /// Renumbers the points along a Morton Z-order curve, so that close cells are close in memory.
-pub(super) fn z_order(points: Vec<DVec3>, triangles: Vec<[u32; 3]>) -> (Vec<DVec3>, Vec<[u32; 3]>) {
+pub(super) fn z_order(
+    points: Vec<DVec3>,
+    mut triangles: Vec<[u32; 3]>,
+) -> (Vec<DVec3>, Vec<[u32; 3]>) {
     let order = z_order_permutation(&points);
     let mut new_index = vec![0u32; points.len()];
     for (new, &old) in order.iter().enumerate() {
         new_index[old as usize] = new as u32;
     }
-    let points = order.iter().map(|&old| points[old as usize]).collect();
-    let triangles = triangles
-        .into_iter()
-        .map(|t| t.map(|v| new_index[v as usize]))
-        .collect();
+    let points = par::map(order.len(), |i| points[order[i] as usize]);
+    par::for_each_mut(&mut triangles, |_, t| {
+        *t = t.map(|v| new_index[v as usize]);
+    });
     (points, triangles)
 }
 
@@ -92,14 +94,11 @@ pub(super) fn z_order_permutation(points: &[DVec3]) -> Vec<u32> {
         (v | (v << 2)) & 0x0924_9249
     };
     // Code and index packed in one unique key: an unstable sort gives the same order.
-    let mut keys: Vec<u64> = points
-        .iter()
-        .enumerate()
-        .map(|(i, p)| {
-            let code = spread(p.x) | (spread(p.y) << 1) | (spread(p.z) << 2);
-            u64::from(code) << 32 | i as u64
-        })
-        .collect();
-    keys.sort_unstable();
+    let mut keys: Vec<u64> = par::map(points.len(), |i| {
+        let p = points[i];
+        let code = spread(p.x) | (spread(p.y) << 1) | (spread(p.z) << 2);
+        u64::from(code) << 32 | i as u64
+    });
+    par::sort_unstable(&mut keys);
     keys.into_iter().map(|key| key as u32).collect()
 }
