@@ -5,7 +5,7 @@ use std::cmp::Reverse;
 use std::collections::BinaryHeap;
 
 use bergraph::VertexId;
-use bergraph::graph_visit::PriorityFlood;
+use bergraph::graph_visit::{PriorityFlood, PriorityFloodBuffers};
 
 use super::{NONE, Water, sortable};
 use crate::{CellId, WorldGraph, par};
@@ -66,6 +66,7 @@ pub(super) fn drain(
         lake_level.push(elevation[lowest as usize]);
     }
     let mut queued = vec![false; n];
+    let mut flood_buffers = PriorityFloodBuffers::default();
     loop {
         let surface = |i: usize| {
             if lake[i] == NONE {
@@ -86,18 +87,23 @@ pub(super) fn drain(
             .topology()
             .filtered_view(|v, _| keep[v.id()], |_| true);
         let seeds = (0..n).filter(|&i| keep[i] && is_seed(i)).map(VertexId::new);
-        let flooding = PriorityFlood
-            .visit(&view, seeds, |v| f64::from(surface(v.id())))
-            .expect("seeds are cells of the graph");
-        let mut order = Vec::with_capacity(n);
+        let mut order = Vec::with_capacity(n / 2);
         let mut down = vec![NONE; n];
         let mut level = vec![0.0f32; n];
-        for (vertex, flooded) in flooding {
-            let i = vertex.id();
-            order.push(i as u32);
-            level[i] = flooded.level as f32;
-            down[i] = flooded.from.map_or(NONE, |v| v.id() as u32);
-        }
+        PriorityFlood
+            .visit_each_with(
+                &mut flood_buffers,
+                &view,
+                seeds,
+                |v| f64::from(surface(v.id())),
+                |vertex, flooded| {
+                    let i = vertex.id();
+                    order.push(i as u32);
+                    level[i] = flooded.level as f32;
+                    down[i] = flooded.from.map_or(NONE, |v| v.id() as u32);
+                },
+            )
+            .expect("seeds are cells of the graph");
 
         // Depressions: adjacent flooded cells at the same level, numbered in flood order, so
         // the first cell of each is its earliest flooded, the one draining out of it.

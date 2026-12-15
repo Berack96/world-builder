@@ -289,12 +289,7 @@ impl HydrologyLayer {
             |v, _| lake[v.id()] != NONE,
             |e| lake[e.from.id()] == lake[e.to.id()],
         );
-        let mut cell_lake = vec![None; down.len()];
-        for (id, cells) in ConnectedComponents.visit(&lakes).into_iter().enumerate() {
-            for v in cells {
-                cell_lake[v.id()] = Some(id as u32);
-            }
-        }
+        let (cell_lake, _) = ConnectedComponents.component_ids(&lakes);
         let cell_water_level = par::map(down.len(), |i| surface(&elevation, i));
         let cell_downstream = par::map(down.len(), |i| {
             let t = down[i];
