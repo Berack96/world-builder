@@ -1,0 +1,10 @@
+default_permissions = "repo"
+
+[permissions.repo]
+extends = ":workspace"
+
+[permissions.repo.filesystem.":workspace_roots"]
+"**/.env" = "deny"
+"**/.env.local" = "deny"
+"**/*.pem" = "deny"
+"**/*.key" = "deny"
