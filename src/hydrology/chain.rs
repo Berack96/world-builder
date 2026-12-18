@@ -4,6 +4,9 @@
 
 use std::collections::BTreeMap;
 
+use bergraph::Graph;
+use bergraph::graph_edges::{AdjCsr, GraphEdgeStorage};
+use bergraph::graph_view::GraphView;
 use bergraph::graph_visit::{Bridges, ConnectedComponents};
 
 use super::NONE;
@@ -22,30 +25,35 @@ pub(super) fn straighten(
     let lake = drainage.lake.clone();
     let lake_level = &drainage.lake_level;
     let visible = &drainage.visible;
+
+    // Materialize a compact subgraph of only the lake cells so Bridges/ConnectedComponents run in
+    // O(lake cells) instead of scanning the entire world graph.
     let in_lake = graph.topology().filtered_view(
         |v, _| lake[v.id()] != NONE,
         |e| lake[e.from.id()] == lake[e.to.id()],
     );
-    let mut bridge = vec![false; graph.edge_distance().len()];
-    for (a, b) in Bridges.visit(&in_lake) {
-        for (from, to) in [(a, b), (b, a)] {
-            for (edge, j) in graph.neighbors(CellId(from.id() as u32)) {
-                if j.0 as usize == to.id() {
-                    bridge[edge.id()] = true;
-                }
-            }
+    let (sub_graph, lake_cells) =
+        Graph::<(), AdjCsr<(), u32, u32>>::compact_csr_undirected(&in_lake)
+            .expect("lake subgraph fits u32");
+    if sub_graph.is_empty() {
+        return;
+    }
+    let mut bridge = vec![false; sub_graph.edges().count()];
+    for (_, _, edge_key) in Bridges.visit_edges(&sub_graph) {
+        bridge[edge_key.id()] = true;
+        if let Some(twin) = sub_graph.edges().twin(edge_key) {
+            bridge[twin.id()] = true;
         }
     }
-    let cycles = graph.topology().filtered_view(
-        |v, _| lake[v.id()] != NONE,
-        |e| lake[e.from.id()] == lake[e.to.id()] && !bridge[e.key.id()],
-    );
+    let cycles = sub_graph.filtered_view(|_, _| true, |e| !bridge[e.key.id()]);
     let mut core = vec![false; n];
     let mut members: Vec<Vec<u32>> = vec![Vec::new(); lake_level.len()];
     for component in ConnectedComponents.visit(&cycles) {
+        let is_core = component.len() >= 2;
         for &v in &component {
-            core[v.id()] = component.len() >= 2;
-            members[lake[v.id()] as usize].push(v.id() as u32);
+            let global = lake_cells[v.id()].id() as u32;
+            core[global as usize] = is_core;
+            members[lake[global as usize] as usize].push(global);
         }
     }
     let surface = |i: usize| {

@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::progress::{BuildStep, ElevationStep, Progress};
 use crate::tectonics::{MAX_OCTAVES, MAX_PARAMETER};
-use crate::{TectonicsLayer, WorldGraph, WorldgenError, quantile, seed};
+use crate::{TectonicsLayer, WorldGraph, WorldgenError, par, quantile, seed};
 
 /// Parameters of the elevation field.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -250,16 +250,14 @@ impl ElevationLayer {
                 ((value - from) / (to - from)).clamp(0.0, 1.0)
             }
         };
-        let mut cell_elevation: Vec<f32> = raw
-            .iter()
-            .map(|&v| {
-                if v > sea {
-                    normalize(v, sea, high)
-                } else {
-                    normalize(v, low, sea) - 1.0
-                }
-            })
-            .collect();
+        par::for_each_mut(&mut raw, |_, v| {
+            *v = if *v > sea {
+                normalize(*v, sea, high)
+            } else {
+                normalize(*v, low, sea) - 1.0
+            };
+        });
+        let mut cell_elevation = raw;
         erosion::erode(graph, &mut cell_elevation, config, rng.next_u32(), progress);
         progress.step(BuildStep::Elevation(ElevationStep::Ocean));
         let cell_is_ocean =

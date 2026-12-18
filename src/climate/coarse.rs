@@ -67,12 +67,15 @@ impl Coarse {
     }
 
     /// Squared distance between two points of the surface, across the seams of a torus.
+    #[inline]
     fn distance2(&self, p: Vec3, q: Vec3) -> f32 {
         let mut d = p - q;
-        for k in 0..2 {
-            let period = self.period[k];
-            if period > 0.0 && d[k].abs() > 0.5 * period {
-                d[k] -= period * d[k].signum();
+        if self.period != Vec3::ZERO {
+            if self.period.x > 0.0 && d.x.abs() > 0.5 * self.period.x {
+                d.x -= self.period.x * d.x.signum();
+            }
+            if self.period.y > 0.0 && d.y.abs() > 0.5 * self.period.y {
+                d.y -= self.period.y * d.y.signum();
             }
         }
         d.length_squared()
@@ -129,10 +132,33 @@ impl Coarse {
 
     /// Whether at least half of the area of each coarse cell is in `mask`.
     pub(super) fn restrict_mask(&self, fine: &WorldGraph, mask: &[bool]) -> Vec<bool> {
-        let share: Vec<f32> = mask.iter().map(|&m| f32::from(u8::from(m))).collect();
-        self.restrict(fine, &share)
-            .into_iter()
-            .map(|s| s >= 0.5)
+        let n = self.graph.cell_count() as usize;
+        let (mut sum, mut weight) = (vec![0.0f32; n], vec![0.0f32; n]);
+        let areas = fine.cell_area();
+        for (i, &c) in self.nearest.iter().enumerate() {
+            let a = areas[i];
+            if mask[i] {
+                sum[c as usize] += a;
+            }
+            weight[c as usize] += a;
+        }
+        (0..n)
+            .map(|c| {
+                let share = if weight[c] > 0.0 {
+                    sum[c] * (1.0 / weight[c])
+                } else {
+                    let (mut s, mut w) = (0.0f32, 0.0f32);
+                    for (_, j) in self.graph.neighbors(CellId(c as u32)) {
+                        let j = j.0 as usize;
+                        if weight[j] > 0.0 {
+                            s += sum[j] * (1.0 / weight[j]);
+                            w += 1.0;
+                        }
+                    }
+                    if w > 0.0 { s * (1.0 / w) } else { s }
+                };
+                share >= 0.5
+            })
             .collect()
     }
 
@@ -144,7 +170,10 @@ impl Coarse {
         let positions = self.graph.cell_position();
         let runs = par::map(self.nearest.len().div_ceil(CHUNK), |k| {
             let cells = k * CHUNK..((k + 1) * CHUNK).min(self.nearest.len());
-            let (mut entries, mut counts) = (Vec::new(), Vec::with_capacity(cells.len()));
+            let (mut entries, mut counts) = (
+                Vec::with_capacity(cells.len() * 4),
+                Vec::with_capacity(cells.len()),
+            );
             for i in cells {
                 let p = fine.cell_position()[i];
                 let c = self.nearest[i];
@@ -182,7 +211,8 @@ impl Coarse {
         });
         let mut offsets = Vec::with_capacity(self.nearest.len() + 1);
         offsets.push(0);
-        let mut entries = Vec::new();
+        let total_entries: usize = runs.iter().map(|(run, _)| run.len()).sum();
+        let mut entries = Vec::with_capacity(total_entries);
         for (run, counts) in runs {
             entries.extend(run);
             for count in counts {

@@ -5,7 +5,7 @@ use std::f32::consts::FRAC_PI_4;
 use glam::Vec3;
 
 use super::wind::hemisphere;
-use crate::{CellId, WorldGraph};
+use crate::{CellId, WorldGraph, par};
 
 /// Angle between the wind and the surface current it drives, to the right in the northern
 /// hemisphere and to the left in the southern one.
@@ -21,21 +21,21 @@ pub(super) fn currents(
     is_ocean: &[bool],
 ) -> Vec<Vec3> {
     let (sin, cos) = (libm::sinf(EKMAN_ANGLE), libm::cosf(EKMAN_ANGLE));
-    (0..graph.cell_count() as usize)
-        .map(|i| {
-            if !is_ocean[i] {
-                return Vec3::ZERO;
+    let normals = graph.cell_normal();
+    let edge_dir = graph.edge_direction();
+    par::map(graph.cell_count() as usize, |i| {
+        if !is_ocean[i] {
+            return Vec3::ZERO;
+        }
+        let right = wind[i].cross(normals[i]);
+        let mut current = cos * wind[i] + sin * hemisphere(latitude[i]) * right;
+        for (edge, j) in graph.neighbors(CellId(i as u32)) {
+            let direction = edge_dir[edge.id()];
+            let into_land = current.dot(direction);
+            if !is_ocean[j.0 as usize] && into_land > 0.0 {
+                current -= into_land * direction;
             }
-            let right = wind[i].cross(graph.cell_normal()[i]);
-            let mut current = cos * wind[i] + sin * hemisphere(latitude[i]) * right;
-            for (edge, j) in graph.neighbors(CellId(i as u32)) {
-                let direction = graph.edge_direction()[edge.id()];
-                let into_land = current.dot(direction);
-                if !is_ocean[j.0 as usize] && into_land > 0.0 {
-                    current -= into_land * direction;
-                }
-            }
-            current
-        })
-        .collect()
+        }
+        current
+    })
 }

@@ -5,7 +5,7 @@ use bergraph::graph_visit::ConnectedComponents;
 use serde::{Deserialize, Serialize};
 
 use crate::progress::{BuildStep, Progress, RegionStep};
-use crate::{BiomeLayer, CellId, ElevationLayer, HydrologyLayer, WorldGraph, WorldgenError};
+use crate::{BiomeLayer, CellId, ElevationLayer, HydrologyLayer, WorldGraph, WorldgenError, par};
 
 /// Dense identifier of a region within one kind, numbered in order of its lowest cell id.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -189,14 +189,28 @@ impl RegionLayer {
         let mountain =
             |i: usize| !ocean[i] && lake[i].is_none() && height[i] >= config.mountain_elevation;
         progress.step(BuildStep::Regions(RegionStep::Masses));
-        let landmasses = Regions::components(graph, |i| !ocean[i], |_, _| true);
-        let oceans = Regions::components(graph, |i| ocean[i], |_, _| true);
         progress.step(BuildStep::Regions(RegionStep::Ranges));
-        let mountain_ranges = Regions::components(graph, mountain, |_, _| true);
         progress.step(BuildStep::Regions(RegionStep::Basins));
-        let drainage_basins = Regions::from_keys(graph, &outlets(graph, ocean, hydrology));
         progress.step(BuildStep::Regions(RegionStep::BiomeAreas));
-        let biome_areas = Regions::components(graph, |_| true, |i, j| biome[i] == biome[j]);
+        let ((landmasses, oceans), (mountain_ranges, (drainage_basins, biome_areas))) = par::join(
+            || {
+                par::join(
+                    || Regions::components(graph, |i| !ocean[i], |_, _| true),
+                    || Regions::components(graph, |i| ocean[i], |_, _| true),
+                )
+            },
+            || {
+                par::join(
+                    || Regions::components(graph, mountain, |_, _| true),
+                    || {
+                        par::join(
+                            || Regions::from_keys(graph, &outlets(graph, ocean, hydrology)),
+                            || Regions::components(graph, |_| true, |i, j| biome[i] == biome[j]),
+                        )
+                    },
+                )
+            },
+        );
         Ok(Self {
             landmasses,
             oceans,
@@ -237,19 +251,15 @@ impl RegionLayer {
 /// [`HydrologyLayer::cell_downstream`] until the ocean or a cell that drains nowhere.
 fn outlets(graph: &WorldGraph, ocean: &[bool], hydrology: &HydrologyLayer) -> Vec<Option<u32>> {
     let n = ocean.len();
-    let down: Vec<Option<usize>> = hydrology
-        .cell_downstream()
-        .iter()
-        .enumerate()
-        .map(|(i, edge)| {
-            let edge = (*edge)?;
-            let (_, j) = graph
-                .neighbors(CellId(i as u32))
-                .find(|&(e, _)| e == edge)
-                .expect("cells drain through their own half-edges");
-            Some(j.0 as usize).filter(|&j| !ocean[j])
-        })
-        .collect();
+    let downstream = hydrology.cell_downstream();
+    let down: Vec<Option<usize>> = par::map(n, |i| {
+        let edge = downstream[i]?;
+        let (_, j) = graph
+            .neighbors(CellId(i as u32))
+            .find(|&(e, _)| e == edge)
+            .expect("cells drain through their own half-edges");
+        Some(j.0 as usize).filter(|&j| !ocean[j])
+    });
     // Every cell of a lake with no outlet drains nowhere: its lowest cell id stands for all.
     let lake = hydrology.cell_lake();
     let mut lake_first = Vec::new();

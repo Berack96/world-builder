@@ -255,34 +255,23 @@ impl ClimateLayer {
             })
             .collect();
         let by_kind = coarse.weights(graph, Some((&coarse_ocean[..], is_ocean)));
-        let cell_temperature = by_kind
-            .apply(&sea_level)
-            .into_iter()
-            .zip(&land_height)
-            .map(|(t, &h)| t - lapse * h)
-            .collect::<Vec<f32>>();
-        let tangent = |i: usize, v: Vec3| {
-            let normal = graph.cell_normal()[i];
-            v - v.dot(normal) * normal
-        };
-        let cell_wind: Vec<Vec3> = by_kind
-            .apply(&solved.cell_wind)
-            .into_iter()
-            .enumerate()
-            .map(|(i, w)| tangent(i, w).normalize_or_zero())
-            .collect();
-        let cell_current = by_kind
-            .apply(&solved.cell_current)
-            .into_iter()
-            .enumerate()
-            .map(|(i, c)| {
-                if is_ocean[i] {
-                    tangent(i, c)
-                } else {
-                    Vec3::ZERO
-                }
-            })
-            .collect();
+        let mut cell_temperature = by_kind.apply(&sea_level);
+        par::for_each_mut(&mut cell_temperature, |i, t| *t -= lapse * land_height[i]);
+        let normals = graph.cell_normal();
+        let mut cell_wind = by_kind.apply(&solved.cell_wind);
+        par::for_each_mut(&mut cell_wind, |i, w| {
+            let normal = normals[i];
+            *w = (*w - w.dot(normal) * normal).normalize_or_zero();
+        });
+        let mut cell_current = by_kind.apply(&solved.cell_current);
+        par::for_each_mut(&mut cell_current, |i, c| {
+            if is_ocean[i] {
+                let normal = normals[i];
+                *c -= c.dot(normal) * normal;
+            } else {
+                *c = Vec3::ZERO;
+            }
+        });
         let humidity = by_kind.apply(&solved.cell_humidity);
         let moisture = humidity::local(
             graph,
@@ -360,10 +349,11 @@ impl ClimateLayer {
             &air,
             &water,
         )?;
+        let tilt_sc = (libm::sin(tilt), libm::cos(tilt));
         let cell_seasonal_range = par::map(latitude.len(), |i| {
             config.seasonal_amplitude
                 * range.abs()
-                * season::seasonal_swing(f64::from(latitude[i]), tilt) as f32
+                * season::seasonal_swing_sincos(f64::from(latitude[i]), tilt_sc) as f32
                 * (1.0 - config.ocean_seasonal_damping * marine[i])
         });
         progress.step(BuildStep::Climate(ClimateStep::Moisture));
@@ -432,19 +422,19 @@ impl ClimateLayer {
             });
         }
         let is_ocean = elevation.cell_is_ocean();
-        let surface: Vec<f32> = hydrology
-            .cell_water_level()
-            .iter()
-            .map(|&h| h.max(0.0))
-            .collect();
-        let mut temperature = self.cell_temperature.clone();
-        for i in (0..n).filter(|&i| !is_ocean[i]) {
-            let before = elevation.cell_elevation()[i].max(0.0);
-            temperature[i] += config.elevation_lapse * (before - surface[i]);
-        }
-        let is_water: Vec<bool> = (0..n)
-            .map(|i| is_ocean[i] || hydrology.cell_lake()[i].is_some())
-            .collect();
+        let water_level = hydrology.cell_water_level();
+        let surface: Vec<f32> = par::map(n, |i| water_level[i].max(0.0));
+        let elev_before = elevation.cell_elevation();
+        let lapse = config.elevation_lapse;
+        let temperature: Vec<f32> = par::map(n, |i| {
+            if is_ocean[i] {
+                self.cell_temperature[i]
+            } else {
+                self.cell_temperature[i] + lapse * (elev_before[i].max(0.0) - surface[i])
+            }
+        });
+        let lakes = hydrology.cell_lake();
+        let is_water: Vec<bool> = par::map(n, |i| is_ocean[i] || lakes[i].is_some());
         let built;
         let solver = match solver {
             Some(solver) => solver,
@@ -569,10 +559,10 @@ fn coarse_solver(graph: &WorldGraph, config: &ClimateConfig) -> bool {
 
 /// Annual mean insolation of each cell, relative to the planet's mean.
 fn insolation(graph: &WorldGraph, config: &ClimateConfig) -> Vec<f32> {
-    let tilt = f64::from(config.axial_tilt);
+    let cos_tilt = libm::cos(f64::from(config.axial_tilt));
     par::map(graph.cell_count() as usize, |i| {
         let latitude = f64::from(graph.cell_latitude()[i] * FRAC_PI_2);
-        season::mean_insolation(latitude, tilt) as f32
+        season::mean_insolation_cos_tilt(latitude, cos_tilt) as f32
     })
 }
 
