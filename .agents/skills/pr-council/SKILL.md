@@ -1,6 +1,6 @@
 ---
-name: review-council
-description: Parallel code review across three models from different providers. Trigger when the user says 'council' or 'review council'.
+name: pr-council
+description: Parallel code review across three models from different providers. Use only when the user says 'council', 'review council', or 'pr council'.
 ---
 
 # Council
@@ -13,8 +13,8 @@ and explore new ideas, skip fixes to code being replaced.
 Bring in three delegates to help with the user's request, usually for review
 or feedback. Use one strong model from each of three different providers, at
 high reasoning effort. If the user's instructions name council members, use
-those. Otherwise pick the latest flagship model from each provider, for
-example Claude Opus, GPT Sol, and Gemini Pro.
+those. Otherwise pick the latest tier 2 model of each provider from
+[models.md](../pr-review/models.md); never tier 1.
 
 In T3 Code, use `orchestrator_capabilities` to resolve the models, then
 `delegate_task` to start one delegate per model in parallel. Elsewhere, use
@@ -39,7 +39,7 @@ Count each full review pass as one round.
 A fresh review after fixes starts a new round.
 
 If the work ends in a pull request, put the results in the PR description.
-Put this section before the model and harness line at the end:
+Put this section before the attribution line, if any (otherwise at the end):
 
 ```markdown
 ## Council review

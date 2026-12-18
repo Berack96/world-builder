@@ -1,5 +1,5 @@
 ---
-name: code-minimal
+name: code-check
 description: Self-check of scope and minimality on your own diff, to do before declaring a code change task done.
 ---
 

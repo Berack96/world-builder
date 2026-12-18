@@ -34,7 +34,10 @@
       "Read(**/.pytest_cache/**)",
       "Read(**/node_modules/**)",
       "Read(**/dist/**)",
-      "Read(**/target/**)"
+      "Read(**/target/**)",
+      "Read(**/.env.local)",
+      "Read(**/*.pem)",
+      "Read(**/*.key)"
     ]
   }
 }
