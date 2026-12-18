@@ -32,3 +32,8 @@ pub use progress::{
 };
 pub use region::{RegionConfig, RegionId, RegionLayer, Regions};
 pub use tectonics::{BoundaryKind, Crust, TectonicsConfig, TectonicsLayer};
+
+/// Version of the world generation pipeline.
+/// Increment this whenever a change can alter the generated world for the same seed,
+/// tessellation, and config.
+pub const PIPELINE_VERSION: u32 = 1;
