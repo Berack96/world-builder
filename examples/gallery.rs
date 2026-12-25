@@ -12,7 +12,7 @@ use std::fs::File;
 use std::io::BufWriter;
 use std::path::{Path, PathBuf};
 
-use glam::{Quat, Vec3};
+use glam::Vec3;
 use world_builder::{
     CellId, DEFAULT_JITTER, GeneratedWorld, PlanetBuilder, Tessellation, WorldGraph, WorldPreset,
     WorldgenConfig, WorldgenError,
@@ -82,7 +82,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         },
         WorldPreset::Continents,
     )?;
-    let turn = most_land(&world, |a| Vec3::new(a.sin(), 0.0, -a.cos()));
+    let turn = most_land(&world, |a| Vec3::new(libm::sinf(a), 0.0, -libm::cosf(a)));
     ring(&world.graph, &relief(&world), 1200, 840, turn).save(&out.join("ring.png"))?;
     Ok(())
 }
@@ -102,8 +102,9 @@ fn build(tessellation: Tessellation, preset: WorldPreset) -> Result<GeneratedWor
 
 /// Point of the unit sphere, with longitude growing eastwards.
 fn direction(longitude: f32, latitude: f32) -> Vec3 {
-    let (sin, cos) = longitude.sin_cos();
-    Vec3::new(latitude.cos() * cos, latitude.sin(), -latitude.cos() * sin)
+    let (sin, cos) = libm::sincosf(longitude);
+    let (height, radius) = libm::sincosf(latitude);
+    Vec3::new(radius * cos, height, -radius * sin)
 }
 
 /// Angle whose `view` direction faces the most land cells.
@@ -203,7 +204,9 @@ impl Image {
         encoder.set_depth(png::BitDepth::Eight);
         encoder.set_compression(png::Compression::Best);
         encoder.set_adaptive_filter(png::AdaptiveFilterType::Adaptive);
-        encoder.write_header()?.write_image_data(&bytes)?;
+        let mut writer = encoder.write_header()?;
+        writer.write_image_data(&bytes)?;
+        writer.finish()?;
         println!("wrote {}", path.display());
         Ok(())
     }
@@ -228,9 +231,8 @@ fn grid(images: &[Image], cols: usize, gap: usize) -> Image {
     }
 }
 
-/// Moves `cell` to the cell nearest to `target`, walking the graph, and returns whether
-/// `target` lies on the outline of that cell.
-fn walk(graph: &WorldGraph, cell: &mut u32, target: Vec3) -> bool {
+/// Moves `cell` to the cell nearest to `target`, walking the graph.
+fn walk(graph: &WorldGraph, cell: &mut u32, target: Vec3) {
     let positions = graph.cell_position();
     let distance = |i: u32| positions[i as usize].distance_squared(target);
     loop {
@@ -240,12 +242,23 @@ fn walk(graph: &WorldGraph, cell: &mut u32, target: Vec3) -> bool {
             .min_by(|&a, &b| distance(a).total_cmp(&distance(b)))
             .expect("cells have neighbors");
         if distance(next) >= distance(*cell) {
-            let spacing = positions[*cell as usize].distance(positions[next as usize]);
-            let to_border = (distance(next) - distance(*cell)) / (2.0 * spacing);
-            return to_border < 0.045 * spacing;
+            return;
         }
         *cell = next;
     }
+}
+
+/// Distance of `point` from the closest side of the polygon of `cell` on a sphere, negative
+/// outside of it.
+fn border_distance(graph: &WorldGraph, cell: u32, point: Vec3) -> f32 {
+    let polygon = graph.cell_polygon(CellId(cell));
+    let corner = |k: usize| graph.dual_vertices()[polygon[k % polygon.len()] as usize];
+    (0..polygon.len())
+        .map(|k| {
+            let side = corner(k).cross(corner(k + 1)).normalize();
+            point.dot(side)
+        })
+        .fold(f32::MAX, f32::min)
 }
 
 fn lit(color: [u8; 3], light: f32) -> [f32; 3] {
@@ -273,7 +286,20 @@ fn globe(
             return None;
         }
         let point = right * x + up * y + view * depth.sqrt();
-        let outline = walk(graph, &mut cell, point) && outlines;
+        walk(graph, &mut cell, point);
+        let mut outline = false;
+        if outlines {
+            // The polygon holding the point is not always the one of the nearest center.
+            let (border, holder) = graph
+                .neighbors(CellId(cell))
+                .map(|(_, j)| j.0)
+                .chain([cell])
+                .map(|i| (border_distance(graph, i, point), i))
+                .max_by(|a, b| a.0.total_cmp(&b.0))
+                .expect("the cell itself is a candidate");
+            cell = holder;
+            outline = border < 0.045 * graph.cell_area()[cell as usize].sqrt();
+        }
         let light = 0.45 + 0.65 * point.dot(sun).max(0.0);
         Some(lit(
             colors[cell as usize],
@@ -308,6 +334,7 @@ fn ring(graph: &WorldGraph, colors: &[[u8; 3]], width: usize, height: usize, tur
     let up = view.cross(Vec3::X);
     let sun = Vec3::new(-0.5, 0.3, 0.8).normalize();
     let scale = 0.45 / width as f32;
+    let (sin, cos) = libm::sincosf(turn);
     let mut cell = 0;
     Image::render(width, height, |x, y| {
         let (x, y) = (x - width as f32 / 2.0, height as f32 * 0.46 - y);
@@ -329,7 +356,12 @@ fn ring(graph: &WorldGraph, colors: &[[u8; 3]], width: usize, height: usize, tur
         if inner.y.abs() > half {
             return None;
         }
-        walk(graph, &mut cell, Quat::from_rotation_y(-turn) * inner);
+        let turned = Vec3::new(
+            inner.x * cos - inner.z * sin,
+            inner.y,
+            inner.x * sin + inner.z * cos,
+        );
+        walk(graph, &mut cell, turned);
         let light = -Vec3::new(inner.x, 0.0, inner.z).dot(sun);
         Some(lit(colors[cell as usize], 0.7 + 0.35 * light.max(0.0)))
     })
