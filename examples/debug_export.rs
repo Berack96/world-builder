@@ -213,7 +213,7 @@ const LAKE: [u8; 3] = [50, 100, 220];
 const RIVER: [u8; 3] = [30, 180, 255];
 
 /// Per-cell color of `layer`.
-fn colors(world: &GeneratedWorld, layer: &str) -> Vec<[u8; 3]> {
+pub fn colors(world: &GeneratedWorld, layer: &str) -> Vec<[u8; 3]> {
     let graph = &world.graph;
     let ocean = world.elevation.cell_is_ocean();
     let n = graph.cell_count() as usize;

@@ -7,6 +7,10 @@
 
 A pure, deterministic Rust library for procedural planet and world generation on regular, jittered, and Voronoi topologies. It runs a single geophysical pipeline over a metric graph built with [`bergraph`](https://crates.io/crates/bergraph), depends on no rendering or game engine, and reads no files.
 
+![Three views of one generated planet, with continents, mountain ranges, lakes and ice caps](https://raw.githubusercontent.com/Berack96/world-builder/main/docs/images/hero.png)
+
+*One world from three sides. More in the [gallery](https://github.com/Berack96/world-builder/blob/main/docs/gallery.md).*
+
 ## Features
 
 - **Ten topologies, one pipeline**: spheres (`GoldbergSphere`, `QuadSphere`, `VoronoiSphere`), finite planes (`PlanarHex`, `PlanarSquare`, `VoronoiPlane`), tori (`TorusHex`, `VoronoiTorus`), and cylindrical rings (`RingHex`, `VoronoiRing`).
@@ -118,6 +122,7 @@ mise run setup    # configure git (rules and hooks)
 mise run lint     # format and run clippy, with and without optional features
 mise run test     # run the tests, with and without optional features
 cargo run --release --example debug_export -- --out debug  # one PNG per layer (add --obj elevation for a mesh)
+cargo run --release --example gallery  # redraw the images of docs/gallery.md
 ```
 
 ## License
