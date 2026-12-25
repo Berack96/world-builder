@@ -17,6 +17,7 @@ exclude = [
     ".gitattributes",
     ".gitconfig",
     ".mise.toml",
+    "docs/",
 ]
 
 [dependencies]

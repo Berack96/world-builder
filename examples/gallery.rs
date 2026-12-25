@@ -1,0 +1,336 @@
+//! Gallery renderer: draws the images of the README and of the gallery page.
+//!
+//! ```text
+//! cargo run --release --example gallery -- [DIR]
+//! ```
+//!
+//! `DIR` defaults to `docs/images`.
+
+use std::error::Error;
+use std::f32::consts::{PI, TAU};
+use std::fs::File;
+use std::io::BufWriter;
+use std::path::{Path, PathBuf};
+
+use glam::{Quat, Vec3};
+use world_builder::{
+    CellId, DEFAULT_JITTER, GeneratedWorld, PlanetBuilder, Tessellation, WorldGraph, WorldPreset,
+    WorldgenConfig, WorldgenError,
+};
+
+#[allow(dead_code)]
+#[path = "debug_export.rs"]
+mod debug_export;
+
+const SEED: u64 = 42;
+/// Samples per pixel along each axis.
+const SAMPLES: usize = 2;
+
+fn main() -> Result<(), Box<dyn Error>> {
+    let out: PathBuf = std::env::args()
+        .nth(1)
+        .unwrap_or("docs/images".into())
+        .into();
+    std::fs::create_dir_all(&out)?;
+
+    let planet = build(goldberg(400_000), WorldPreset::Continents)?;
+    let colors = relief(&planet);
+    let hero = [5.0, 2.0, 1.0].map(|k| globe(&planet.graph, &colors, 420, k * TAU / 6.0, false));
+    grid(&hero, 3, 20).save(&out.join("hero.png"))?;
+    let layers = [
+        "plates",
+        "elevation",
+        "temperature",
+        "precipitation",
+        "hydrology",
+        "biomes",
+    ]
+    .map(|layer| map(&planet.graph, &debug_export::colors(&planet, layer), 520));
+    grid(&layers, 3, 10).save(&out.join("layers.png"))?;
+
+    let mut presets = Vec::new();
+    for preset in [
+        WorldPreset::Continents,
+        WorldPreset::Supercontinent,
+        WorldPreset::IslandContinent,
+        WorldPreset::Archipelago,
+        WorldPreset::MostlyLand,
+    ] {
+        let world = build(goldberg(150_000), preset)?;
+        let longitude = most_land(&world, |a| direction(a, 0.25));
+        presets.push(globe(&world.graph, &relief(&world), 380, longitude, false));
+    }
+    grid(&presets, 5, 16).save(&out.join("presets.png"))?;
+
+    let mut spheres = Vec::new();
+    for tessellation in [
+        goldberg(2_500),
+        Tessellation::QuadSphere { max_cells: 2_500 },
+        Tessellation::VoronoiSphere { max_cells: 2_500 },
+    ] {
+        let world = build(tessellation, WorldPreset::Continents)?;
+        spheres.push(globe(&world.graph, &relief(&world), 500, 5.7, true));
+    }
+    grid(&spheres, 3, 20).save(&out.join("spheres.png"))?;
+
+    let world = build(
+        Tessellation::RingHex {
+            max_cells: 200_000,
+            width_ratio: 0.1,
+            overshoot: 0.1,
+            jitter: DEFAULT_JITTER,
+        },
+        WorldPreset::Continents,
+    )?;
+    let turn = most_land(&world, |a| Vec3::new(a.sin(), 0.0, -a.cos()));
+    ring(&world.graph, &relief(&world), 1200, 840, turn).save(&out.join("ring.png"))?;
+    Ok(())
+}
+
+fn goldberg(max_cells: usize) -> Tessellation {
+    Tessellation::GoldbergSphere {
+        max_cells,
+        jitter: DEFAULT_JITTER,
+    }
+}
+
+fn build(tessellation: Tessellation, preset: WorldPreset) -> Result<GeneratedWorld, WorldgenError> {
+    PlanetBuilder::new(tessellation, SEED)
+        .with_config(WorldgenConfig::preset(preset))
+        .build()
+}
+
+/// Point of the unit sphere, with longitude growing eastwards.
+fn direction(longitude: f32, latitude: f32) -> Vec3 {
+    let (sin, cos) = longitude.sin_cos();
+    Vec3::new(latitude.cos() * cos, latitude.sin(), -latitude.cos() * sin)
+}
+
+/// Angle whose `view` direction faces the most land cells.
+fn most_land(world: &GeneratedWorld, view: impl Fn(f32) -> Vec3) -> f32 {
+    let cells = world.graph.cell_position().iter();
+    let land: Vec<Vec3> = cells
+        .zip(world.elevation.cell_is_ocean())
+        .filter(|&(_, &ocean)| !ocean)
+        .map(|(&p, _)| p)
+        .collect();
+    let in_view = |k: &i32| {
+        let v = view(*k as f32 * 0.1);
+        land.iter().filter(|p| p.dot(v) > 0.5).count()
+    };
+    (0..63).max_by_key(in_view).unwrap_or(0) as f32 * 0.1
+}
+
+/// Biome colors with the ocean by depth, the main rivers and relief lit from the north-west.
+fn relief(world: &GeneratedWorld) -> Vec<[u8; 3]> {
+    let graph = &world.graph;
+    let height = world.hydrology.cell_elevation();
+    let biomes = &WorldgenConfig::default().biomes.biomes;
+    let spacing = (graph.cell_area().iter().sum::<f32>() / graph.cell_count() as f32).sqrt();
+    let mut colors = debug_export::colors(world, "biomes");
+    for (i, color) in colors.iter_mut().enumerate() {
+        if world.elevation.cell_is_ocean()[i] {
+            if biomes[usize::from(world.biomes.cell_biome()[i])].name != "sea ice" {
+                let t = (-height[i]).clamp(0.0, 1.0).sqrt();
+                *color = [80.0 - 62.0 * t, 145.0 - 95.0 * t, 200.0 - 95.0 * t].map(|c| c as u8);
+            }
+            continue;
+        }
+        if world.hydrology.cell_is_river()[i] && world.hydrology.cell_strahler()[i] >= 3 {
+            *color = [60, 130, 210];
+        }
+        let (mut gradient, mut degree) = (Vec3::ZERO, 0.0);
+        for (edge, j) in graph.neighbors(CellId(i as u32)) {
+            let edge = edge.id();
+            let rise = height[j.0 as usize].max(0.0) - height[i].max(0.0);
+            gradient += graph.edge_direction()[edge] * (rise / graph.edge_distance()[edge]);
+            degree += 1.0;
+        }
+        let (east, north) = (graph.cell_tangent_east()[i], graph.cell_tangent_north()[i]);
+        let slope = gradient.dot(east - north) * 2.0 / degree;
+        let light = 1.0 + (slope * spacing * 5.0).clamp(-0.45, 0.35);
+        *color = color.map(|c| (f32::from(c) * light) as u8);
+    }
+    colors
+}
+
+/// RGBA image, with the color premultiplied by the alpha in [0, 1].
+struct Image {
+    width: usize,
+    height: usize,
+    pixels: Vec<[f32; 4]>,
+}
+
+impl Image {
+    /// Averages `color(x, y)` over the samples of each pixel; `None` is transparent.
+    fn render(
+        width: usize,
+        height: usize,
+        mut color: impl FnMut(f32, f32) -> Option<[f32; 3]>,
+    ) -> Self {
+        let mut pixels = vec![[0.0; 4]; width * height];
+        let weight = 1.0 / (SAMPLES * SAMPLES) as f32;
+        for row in 0..height * SAMPLES {
+            for col in 0..width * SAMPLES {
+                let [x, y] = [col, row].map(|k| (k as f32 + 0.5) / SAMPLES as f32);
+                if let Some([r, g, b]) = color(x, y) {
+                    let pixel = &mut pixels[row / SAMPLES * width + col / SAMPLES];
+                    for (sum, c) in pixel.iter_mut().zip([r, g, b, 1.0]) {
+                        *sum += c * weight;
+                    }
+                }
+            }
+        }
+        Self {
+            width,
+            height,
+            pixels,
+        }
+    }
+
+    fn save(&self, path: &Path) -> Result<(), Box<dyn Error>> {
+        let bytes: Vec<u8> = self
+            .pixels
+            .iter()
+            .flat_map(|&[r, g, b, a]| {
+                let [r, g, b] = [r, g, b].map(|c| (c / a.max(f32::MIN_POSITIVE)) as u8);
+                [r, g, b, (a * 255.0) as u8]
+            })
+            .collect();
+        let file = BufWriter::new(File::create(path)?);
+        let mut encoder = png::Encoder::new(file, self.width as u32, self.height as u32);
+        encoder.set_color(png::ColorType::Rgba);
+        encoder.set_depth(png::BitDepth::Eight);
+        encoder.set_compression(png::Compression::Best);
+        encoder.set_adaptive_filter(png::AdaptiveFilterType::Adaptive);
+        encoder.write_header()?.write_image_data(&bytes)?;
+        println!("wrote {}", path.display());
+        Ok(())
+    }
+}
+
+/// Lays out images of the same size in rows of `cols`, `gap` transparent pixels apart.
+fn grid(images: &[Image], cols: usize, gap: usize) -> Image {
+    let (w, h) = (images[0].width, images[0].height);
+    let rows = images.len().div_ceil(cols);
+    let (width, height) = (cols * (w + gap) - gap, rows * (h + gap) - gap);
+    let mut pixels = vec![[0.0; 4]; width * height];
+    for (i, image) in images.iter().enumerate() {
+        let start = i / cols * (h + gap) * width + i % cols * (w + gap);
+        for (row, line) in image.pixels.chunks(w).enumerate() {
+            pixels[start + row * width..][..w].copy_from_slice(line);
+        }
+    }
+    Image {
+        width,
+        height,
+        pixels,
+    }
+}
+
+/// Moves `cell` to the cell nearest to `target`, walking the graph, and returns whether
+/// `target` lies on the outline of that cell.
+fn walk(graph: &WorldGraph, cell: &mut u32, target: Vec3) -> bool {
+    let positions = graph.cell_position();
+    let distance = |i: u32| positions[i as usize].distance_squared(target);
+    loop {
+        let next = graph
+            .neighbors(CellId(*cell))
+            .map(|(_, j)| j.0)
+            .min_by(|&a, &b| distance(a).total_cmp(&distance(b)))
+            .expect("cells have neighbors");
+        if distance(next) >= distance(*cell) {
+            let spacing = positions[*cell as usize].distance(positions[next as usize]);
+            let to_border = (distance(next) - distance(*cell)) / (2.0 * spacing);
+            return to_border < 0.045 * spacing;
+        }
+        *cell = next;
+    }
+}
+
+fn lit(color: [u8; 3], light: f32) -> [f32; 3] {
+    color.map(|c| (f32::from(c) * light).min(255.0))
+}
+
+/// Orthographic view of a sphere from above `longitude`, with the cell outlines on request.
+fn globe(
+    graph: &WorldGraph,
+    colors: &[[u8; 3]],
+    size: usize,
+    longitude: f32,
+    outlines: bool,
+) -> Image {
+    let view = direction(longitude, 0.3);
+    let right = Vec3::Y.cross(view).normalize();
+    let up = view.cross(right);
+    let sun = (view * 0.8 - right * 0.45 + up * 0.45).normalize();
+    let radius = size as f32 / 2.0;
+    let mut cell = 0;
+    Image::render(size, size, |x, y| {
+        let (x, y) = ((x - radius) / (radius - 1.0), (radius - y) / (radius - 1.0));
+        let depth = 1.0 - x * x - y * y;
+        if depth < 0.0 {
+            return None;
+        }
+        let point = right * x + up * y + view * depth.sqrt();
+        let outline = walk(graph, &mut cell, point) && outlines;
+        let light = 0.45 + 0.65 * point.dot(sun).max(0.0);
+        Some(lit(
+            colors[cell as usize],
+            if outline { 0.6 * light } else { light },
+        ))
+    })
+}
+
+/// Equirectangular map of a sphere.
+fn map(graph: &WorldGraph, colors: &[[u8; 3]], width: usize) -> Image {
+    let scale = TAU / width as f32;
+    let mut cell = 0;
+    Image::render(width, width / 2, |x, y| {
+        walk(
+            graph,
+            &mut cell,
+            direction(x * scale - PI, PI / 2.0 - y * scale),
+        );
+        Some(lit(colors[cell as usize], 1.0))
+    })
+}
+
+/// Perspective view of a ring turned by `turn`: the world on the inner face, a bare hull on the
+/// outer one.
+fn ring(graph: &WorldGraph, colors: &[[u8; 3]], width: usize, height: usize, turn: f32) -> Image {
+    let half = graph
+        .cell_position()
+        .iter()
+        .fold(0.0, |m: f32, p| m.max(p.y.abs()));
+    let view = Vec3::new(0.0, 0.55, 1.0).normalize();
+    let eye = view * 5.2;
+    let up = view.cross(Vec3::X);
+    let sun = Vec3::new(-0.5, 0.3, 0.8).normalize();
+    let scale = 0.45 / width as f32;
+    let mut cell = 0;
+    Image::render(width, height, |x, y| {
+        let (x, y) = (x - width as f32 / 2.0, height as f32 * 0.46 - y);
+        let ray = (Vec3::X * x + up * y) * scale - view;
+        // Intersections of the ray with the cylinder of radius 1, the outer face first.
+        let a = ray.x * ray.x + ray.z * ray.z;
+        let b = eye.x * ray.x + eye.z * ray.z;
+        let c = eye.x * eye.x + eye.z * eye.z - 1.0;
+        let root = b * b - a * c;
+        if root < 0.0 {
+            return None;
+        }
+        let hull = eye + ray * ((-b - root.sqrt()) / a);
+        if hull.y.abs() <= half {
+            let light = Vec3::new(hull.x, 0.0, hull.z).dot(sun).max(0.0);
+            return Some(lit([70, 76, 88], 0.35 + 0.75 * light));
+        }
+        let inner = eye + ray * ((-b + root.sqrt()) / a);
+        if inner.y.abs() > half {
+            return None;
+        }
+        walk(graph, &mut cell, Quat::from_rotation_y(-turn) * inner);
+        let light = -Vec3::new(inner.x, 0.0, inner.z).dot(sun);
+        Some(lit(colors[cell as usize], 0.7 + 0.35 * light.max(0.0)))
+    })
+}
