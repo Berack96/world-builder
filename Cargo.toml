@@ -10,7 +10,12 @@ documentation = "https://docs.rs/world-builder"
 keywords = ["procedural", "worldgen", "planet", "voronoi", "terrain"]
 categories = ["game-development", "simulation"]
 exclude = [
+    ".agents/",
+    ".antigravityignore",
     ".claude/",
+    ".codex/",
+    "AGENTS.md",
+    "CLAUDE.md",
     ".github/",
     ".vscode/",
     ".editorconfig",

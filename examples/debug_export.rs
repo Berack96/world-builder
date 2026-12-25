@@ -44,7 +44,7 @@ const LAYERS: [&str; 14] = [
 /// How the surface is unrolled onto the image.
 #[derive(Clone, Copy)]
 enum Projection {
-    /// Longitude and latitude.
+    /// Longitude, growing eastwards, and latitude.
     Sphere,
     /// `(x, y)` of the plane `z = 0`.
     Plane,
@@ -346,7 +346,7 @@ fn surface(projection: Projection, x: f32, y: f32) -> Vec3 {
     match projection {
         Projection::Sphere => {
             let (lon, lat) = (x, y);
-            Vec3::new(lat.cos() * lon.cos(), lat.sin(), lat.cos() * lon.sin())
+            Vec3::new(lat.cos() * lon.cos(), lat.sin(), -lat.cos() * lon.sin())
         }
         Projection::Plane => Vec3::new(x, y, 0.0),
         Projection::Ring => Vec3::new(x.cos(), y, x.sin()),
@@ -356,7 +356,7 @@ fn surface(projection: Projection, x: f32, y: f32) -> Vec3 {
 /// Image plane coordinates of a point of the surface.
 fn unroll(projection: Projection, p: Vec3) -> (f32, f32) {
     match projection {
-        Projection::Sphere => (p.z.atan2(p.x), p.y.clamp(-1.0, 1.0).asin()),
+        Projection::Sphere => ((-p.z).atan2(p.x), p.y.clamp(-1.0, 1.0).asin()),
         Projection::Plane => (p.x, p.y),
         Projection::Ring => (p.z.atan2(p.x), p.y),
     }
