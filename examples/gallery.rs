@@ -84,17 +84,18 @@ fn main() -> Result<(), Box<dyn Error>> {
     )?;
     let turn = most_land(&world, |a| Vec3::new(libm::sinf(a), 0.0, -libm::cosf(a)));
     ring(&world.graph, &relief(&world), 1200, 840, turn).save(&out.join("ring.png"))?;
-    topologies(&out.join("topologies"))
+    topologies(&out.join("topologies"))?;
+    icons(&out.join("icons"))
 }
 
-/// Draws one world for each tessellation.
-fn topologies(out: &Path) -> Result<(), Box<dyn Error>> {
-    std::fs::create_dir_all(out)?;
-    let max_cells = 150_000;
-    let jitter = DEFAULT_JITTER;
+/// Every tessellation, with the name of its images.
+fn tessellations(max_cells: usize, jitter: f32) -> [(&'static str, Tessellation); 10] {
     let (width_ratio, overshoot) = (0.1, 0.1);
-    for (name, tessellation) in [
-        ("goldberg_sphere", goldberg(max_cells)),
+    [
+        (
+            "goldberg_sphere",
+            Tessellation::GoldbergSphere { max_cells, jitter },
+        ),
         ("quad_sphere", Tessellation::QuadSphere { max_cells }),
         ("voronoi_sphere", Tessellation::VoronoiSphere { max_cells }),
         (
@@ -151,7 +152,13 @@ fn topologies(out: &Path) -> Result<(), Box<dyn Error>> {
                 overshoot,
             },
         ),
-    ] {
+    ]
+}
+
+/// Draws one world for each tessellation.
+fn topologies(out: &Path) -> Result<(), Box<dyn Error>> {
+    std::fs::create_dir_all(out)?;
+    for (name, tessellation) in tessellations(150_000, DEFAULT_JITTER) {
         let world = build(tessellation, WorldPreset::Continents)?;
         let (graph, colors) = (&world.graph, relief(&world));
         let image = match tessellation {
@@ -191,6 +198,99 @@ fn build(tessellation: Tessellation, preset: WorldPreset) -> Result<GeneratedWor
     PlanetBuilder::new(tessellation, SEED)
         .with_config(WorldgenConfig::preset(preset))
         .build()
+}
+
+/// Draws the bare cells of a tiny graph of each tessellation as an SVG icon.
+fn icons(out: &Path) -> Result<(), Box<dyn Error>> {
+    std::fs::create_dir_all(out)?;
+    for (name, tessellation) in tessellations(170, 0.0) {
+        let path = out.join(name).with_extension("svg");
+        std::fs::write(&path, icon(&WorldGraph::new(tessellation, SEED, None)?))?;
+        println!("wrote {}", path.display());
+    }
+    Ok(())
+}
+
+/// Orthographic view of the cells of `graph` from above, or face on for a plane, with the outer
+/// face of a ring in grey.
+fn icon(graph: &WorldGraph) -> String {
+    const WIDTH: f32 = 120.0;
+    const HEIGHT: f32 = 90.0;
+    let view = Vec3::new(0.0, 0.6, 0.8);
+    let up = view.cross(Vec3::X);
+    let sun = (view * 0.8 - Vec3::X * 0.45 + up * 0.45).normalize();
+    let tessellation = graph.tessellation();
+    let place = |p: Vec3| match tessellation {
+        Tessellation::TorusHex { aspect_ratio, .. }
+        | Tessellation::VoronoiTorus { aspect_ratio, .. } => {
+            let (sin, cos) = libm::sincosf(PI * (p.y + 0.5));
+            let around = direction(PI * p.x / aspect_ratio, 0.0);
+            around * (aspect_ratio + cos) + Vec3::Y * sin
+        }
+        Tessellation::PlanarHex { .. }
+        | Tessellation::PlanarSquare { .. }
+        | Tessellation::VoronoiPlane { .. } => Vec3::X * p.x + up * p.y,
+        _ => p,
+    };
+    let is_ring = matches!(
+        tessellation,
+        Tessellation::RingHex { .. } | Tessellation::VoronoiRing { .. }
+    );
+    let corners: Vec<Vec3> = graph.dual_vertices().iter().map(|&p| place(p)).collect();
+    let (min, max) = corners
+        .iter()
+        .fold((Vec3::MAX, Vec3::MIN), |(min, max), &p| {
+            let p = Vec3::new(p.dot(Vec3::X), -p.dot(up), 0.0);
+            (min.min(p), max.max(p))
+        });
+    let scale = ((WIDTH - 2.0) / (max.x - min.x)).min((HEIGHT - 2.0) / (max.y - min.y));
+    let middle = (min + max) / 2.0;
+
+    let mut cells = Vec::new();
+    for i in 0..graph.cell_count() {
+        let polygon: Vec<Vec3> = graph
+            .cell_polygon(CellId(i))
+            .iter()
+            .map(|&k| corners[k as usize])
+            .collect();
+        let center = polygon.iter().sum::<Vec3>() / polygon.len() as f32;
+        let normal: Vec3 = (0..polygon.len())
+            .map(|k| (polygon[k] - center).cross(polygon[(k + 1) % polygon.len()] - center))
+            .sum();
+        let front = normal.dot(view) > 0.0;
+        if !front && !is_ring {
+            continue;
+        }
+        let color = if front {
+            lit(
+                [84, 160, 214],
+                0.55 + 0.5 * normal.normalize().dot(sun).max(0.0),
+            )
+        } else {
+            [110.0, 118.0, 132.0]
+        };
+        let [r, g, b] = color.map(|c| c as u8);
+        let points: Vec<String> = polygon
+            .iter()
+            .map(|p| {
+                let x = (p.dot(Vec3::X) - middle.x) * scale + WIDTH / 2.0;
+                let y = (-p.dot(up) - middle.y) * scale + HEIGHT / 2.0;
+                format!("{x:.1},{y:.1}")
+            })
+            .collect();
+        let path = format!(
+            "<path fill=\"#{r:02x}{g:02x}{b:02x}\" d=\"M{}z\"/>\n",
+            points.join(" ")
+        );
+        cells.push((center.dot(view), path));
+    }
+    // The farthest first, so that the nearest cover them.
+    cells.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let cells: String = cells.into_iter().map(|(_, path)| path).collect();
+    format!(
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 {WIDTH} {HEIGHT}\" \
+         stroke=\"#17344f\" stroke-linejoin=\"round\">\n{cells}</svg>\n"
+    )
 }
 
 /// Point of the unit sphere, with longitude growing eastwards.

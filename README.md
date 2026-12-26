@@ -81,18 +81,18 @@ assert!(events > 0);
 
 Every topology is selected through `Tessellation`:
 
-| Topology | Surface | Cells |
-| --- | --- | --- |
-| `GoldbergSphere` | Sphere | Hexagons + 12 pentagons, optional jitter |
-| `QuadSphere` | Sphere | Equi-angular projected spherical cube quads |
-| `VoronoiSphere` | Sphere | Blue-noise + Lloyd-relaxed spherical Voronoi |
-| `PlanarHex` | Finite plane | Open-border hexagonal grid, optional jitter |
-| `PlanarSquare` | Finite plane | 4-connected open-border square grid |
-| `VoronoiPlane` | Finite plane | Stratified planar Voronoi |
-| `TorusHex` | Torus | Bi-periodic hexagonal grid, optional jitter |
-| `VoronoiTorus` | Torus | Bi-periodic stratified Voronoi |
-| `RingHex` | Cylinder (ringworld) | Longitudinally periodic hexagonal ring, optional jitter |
-| `VoronoiRing` | Cylinder (ringworld) | Longitudinally periodic Voronoi ring |
+| | Topology | Surface | Cells |
+| --- | --- | --- | --- |
+| <img src="https://raw.githubusercontent.com/Berack96/world-builder/main/docs/images/icons/goldberg_sphere.svg" width="96" alt="Sphere of hexagons"> | `GoldbergSphere` | Sphere | Hexagons + 12 pentagons, optional jitter |
+| <img src="https://raw.githubusercontent.com/Berack96/world-builder/main/docs/images/icons/quad_sphere.svg" width="96" alt="Sphere of quadrilaterals"> | `QuadSphere` | Sphere | Equi-angular projected spherical cube quads |
+| <img src="https://raw.githubusercontent.com/Berack96/world-builder/main/docs/images/icons/voronoi_sphere.svg" width="96" alt="Sphere of irregular polygons"> | `VoronoiSphere` | Sphere | Blue-noise + Lloyd-relaxed spherical Voronoi |
+| <img src="https://raw.githubusercontent.com/Berack96/world-builder/main/docs/images/icons/planar_hex.svg" width="96" alt="Rectangle of hexagons"> | `PlanarHex` | Finite plane | Open-border hexagonal grid, optional jitter |
+| <img src="https://raw.githubusercontent.com/Berack96/world-builder/main/docs/images/icons/planar_square.svg" width="96" alt="Rectangle of squares"> | `PlanarSquare` | Finite plane | 4-connected open-border square grid |
+| <img src="https://raw.githubusercontent.com/Berack96/world-builder/main/docs/images/icons/voronoi_plane.svg" width="96" alt="Rectangle of irregular polygons"> | `VoronoiPlane` | Finite plane | Stratified planar Voronoi |
+| <img src="https://raw.githubusercontent.com/Berack96/world-builder/main/docs/images/icons/torus_hex.svg" width="96" alt="Doughnut of hexagons"> | `TorusHex` | Torus | Bi-periodic hexagonal grid, optional jitter |
+| <img src="https://raw.githubusercontent.com/Berack96/world-builder/main/docs/images/icons/voronoi_torus.svg" width="96" alt="Doughnut of irregular polygons"> | `VoronoiTorus` | Torus | Bi-periodic stratified Voronoi |
+| <img src="https://raw.githubusercontent.com/Berack96/world-builder/main/docs/images/icons/ring_hex.svg" width="96" alt="Ring of hexagons"> | `RingHex` | Cylinder (ringworld) | Longitudinally periodic hexagonal ring, optional jitter |
+| <img src="https://raw.githubusercontent.com/Berack96/world-builder/main/docs/images/icons/voronoi_ring.svg" width="96" alt="Ring of irregular polygons"> | `VoronoiRing` | Cylinder (ringworld) | Longitudinally periodic Voronoi ring |
 
 ## Pipeline & Placement
 
