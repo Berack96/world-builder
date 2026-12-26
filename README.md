@@ -112,18 +112,9 @@ Every topology is selected through `Tessellation`:
 
 - `parallel` *(enabled by default)*: parallelizes per-cell work with `rayon` while preserving bit-for-bit identical output.
 
-## Development
+## Contributing
 
-The toolchain is managed by [mise](https://mise.jdx.dev):
-
-```bash
-mise install      # install the pinned Rust toolchain
-mise run setup    # configure git (rules and hooks)
-mise run lint     # format and run clippy, with and without optional features
-mise run test     # run the tests, with and without optional features
-cargo run --release --example debug_export -- --out debug  # one PNG per layer (add --obj elevation for a mesh)
-cargo run --release --example gallery  # redraw the images of docs/gallery.md
-```
+See [CONTRIBUTING.md](https://github.com/Berack96/world-builder/blob/main/CONTRIBUTING.md) for the development setup and how to open a pull request.
 
 ## License
 
