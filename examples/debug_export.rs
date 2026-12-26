@@ -464,13 +464,11 @@ fn write_png(
 /// Writes every cell as a fan of triangles around its center, with its own vertices so its
 /// color stays flat. Polygons across a seam are unwrapped around their cell.
 fn write_obj(path: &Path, graph: &WorldGraph, colors: &[[u8; 3]]) -> Result<(), Box<dyn Error>> {
-    let periodic = matches!(
-        graph.tessellation(),
-        Tessellation::TorusHex { .. }
-            | Tessellation::VoronoiTorus { .. }
-            | Tessellation::WrapHex { .. }
-            | Tessellation::VoronoiWrap { .. }
-    );
+    let periodic_axes = match graph.tessellation() {
+        Tessellation::TorusHex { .. } | Tessellation::VoronoiTorus { .. } => 2,
+        Tessellation::WrapHex { .. } | Tessellation::VoronoiWrap { .. } => 1,
+        _ => 0,
+    };
     let span = graph
         .cell_position()
         .iter()
@@ -483,12 +481,10 @@ fn write_obj(path: &Path, graph: &WorldGraph, colors: &[[u8; 3]]) -> Result<(), 
         let polygon = graph.cell_polygon(CellId(i));
         let corners = polygon.iter().map(|&v| {
             let mut p = graph.dual_vertices()[v as usize];
-            if periodic {
-                for axis in 0..2 {
-                    let d = p[axis] - center[axis];
-                    if d.abs() > span[axis] {
-                        p[axis] -= 2.0 * span[axis] * d.signum();
-                    }
+            for axis in 0..periodic_axes {
+                let d = p[axis] - center[axis];
+                if d.abs() > span[axis] {
+                    p[axis] -= 2.0 * span[axis] * d.signum();
                 }
             }
             p
