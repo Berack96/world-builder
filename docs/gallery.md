@@ -31,3 +31,14 @@ Six maps of the same world. Top: tectonic plates, elevation, temperature. Bottom
 `RingHex`, `Continents` preset, up to 200,000 cells, `width_ratio` 0.1. The world lies on the inner face of the ring; the grey hull is only drawn for context.
 
 ![A ring seen from above, with continents, oceans and polar ice along its inner face](images/ring.png)
+
+## Topologies
+
+`Continents` preset, about 1,000 cells. A torus is flat in the library: here it is rolled up into a doughnut, with one of its two pole rows on top.
+
+| Surface | Hexagons | Quadrilaterals | Voronoi |
+| --- | --- | --- | --- |
+| Sphere | `GoldbergSphere`<br>![A globe of hexagons](images/topologies/goldberg_sphere.png) | `QuadSphere`<br>![A globe of quadrilaterals](images/topologies/quad_sphere.png) | `VoronoiSphere`<br>![A globe of irregular polygons](images/topologies/voronoi_sphere.png) |
+| Plane | `PlanarHex`<br>![A rectangular map of hexagons](images/topologies/planar_hex.png) | `PlanarSquare`<br>![A rectangular map of squares](images/topologies/planar_square.png) | `VoronoiPlane`<br>![A rectangular map of irregular polygons](images/topologies/voronoi_plane.png) |
+| Torus | `TorusHex`<br>![A doughnut of hexagons](images/topologies/torus_hex.png) | | `VoronoiTorus`<br>![A doughnut of irregular polygons](images/topologies/voronoi_torus.png) |
+| Ring | `RingHex`<br>![A ring with hexagons on its inner face](images/topologies/ring_hex.png) | | `VoronoiRing`<br>![A ring with irregular polygons on its inner face](images/topologies/voronoi_ring.png) |
