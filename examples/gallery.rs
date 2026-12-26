@@ -258,10 +258,7 @@ fn icon(graph: &WorldGraph) -> String {
             .map(|k| (polygon[k] - center).cross(polygon[(k + 1) % polygon.len()] - center))
             .sum();
         let front = normal.dot(view) > 0.0;
-        if !front && !is_ring {
-            continue;
-        }
-        let color = if front {
+        let color = if front || !is_ring {
             lit(
                 [84, 160, 214],
                 0.55 + 0.5 * normal.normalize().dot(sun).max(0.0),
