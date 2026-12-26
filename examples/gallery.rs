@@ -84,6 +84,106 @@ fn main() -> Result<(), Box<dyn Error>> {
     )?;
     let turn = most_land(&world, |a| Vec3::new(libm::sinf(a), 0.0, -libm::cosf(a)));
     ring(&world.graph, &relief(&world), 1200, 840, turn).save(&out.join("ring.png"))?;
+    topologies(&out.join("topologies"))?;
+    icons(&out.join("icons"))
+}
+
+/// Every tessellation, with the name of its images.
+fn tessellations(max_cells: usize, jitter: f32) -> [(&'static str, Tessellation); 10] {
+    let (width_ratio, overshoot) = (0.1, 0.1);
+    [
+        (
+            "goldberg_sphere",
+            Tessellation::GoldbergSphere { max_cells, jitter },
+        ),
+        ("quad_sphere", Tessellation::QuadSphere { max_cells }),
+        ("voronoi_sphere", Tessellation::VoronoiSphere { max_cells }),
+        (
+            "planar_hex",
+            Tessellation::PlanarHex {
+                max_cells,
+                aspect_ratio: 1.5,
+                jitter,
+            },
+        ),
+        (
+            "planar_square",
+            Tessellation::PlanarSquare {
+                max_cells,
+                aspect_ratio: 1.5,
+            },
+        ),
+        (
+            "voronoi_plane",
+            Tessellation::VoronoiPlane {
+                max_cells,
+                aspect_ratio: 1.5,
+            },
+        ),
+        (
+            "torus_hex",
+            Tessellation::TorusHex {
+                max_cells,
+                aspect_ratio: 2.5,
+                jitter,
+            },
+        ),
+        (
+            "voronoi_torus",
+            Tessellation::VoronoiTorus {
+                max_cells,
+                aspect_ratio: 2.5,
+            },
+        ),
+        (
+            "ring_hex",
+            Tessellation::RingHex {
+                max_cells,
+                width_ratio,
+                overshoot,
+                jitter,
+            },
+        ),
+        (
+            "voronoi_ring",
+            Tessellation::VoronoiRing {
+                max_cells,
+                width_ratio,
+                overshoot,
+            },
+        ),
+    ]
+}
+
+/// Draws one world for each tessellation.
+fn topologies(out: &Path) -> Result<(), Box<dyn Error>> {
+    std::fs::create_dir_all(out)?;
+    for (name, tessellation) in tessellations(150_000, DEFAULT_JITTER) {
+        let world = build(tessellation, WorldPreset::Continents)?;
+        let (graph, colors) = (&world.graph, relief(&world));
+        let image = match tessellation {
+            Tessellation::GoldbergSphere { .. }
+            | Tessellation::QuadSphere { .. }
+            | Tessellation::VoronoiSphere { .. } => {
+                let longitude = most_land(&world, |a| direction(a, 0.25));
+                globe(graph, &colors, 480, longitude, false)
+            }
+            Tessellation::PlanarHex { aspect_ratio, .. }
+            | Tessellation::PlanarSquare { aspect_ratio, .. }
+            | Tessellation::VoronoiPlane { aspect_ratio, .. } => {
+                plane(graph, &colors, 480, aspect_ratio)
+            }
+            Tessellation::TorusHex { aspect_ratio, .. }
+            | Tessellation::VoronoiTorus { aspect_ratio, .. } => {
+                torus(graph, &colors, 480, 344, aspect_ratio)
+            }
+            Tessellation::RingHex { .. } | Tessellation::VoronoiRing { .. } => {
+                let turn = most_land(&world, |a| Vec3::new(libm::sinf(a), 0.0, -libm::cosf(a)));
+                ring(graph, &colors, 480, 336, turn)
+            }
+        };
+        image.save(&out.join(name).with_extension("png"))?;
+    }
     Ok(())
 }
 
@@ -98,6 +198,96 @@ fn build(tessellation: Tessellation, preset: WorldPreset) -> Result<GeneratedWor
     PlanetBuilder::new(tessellation, SEED)
         .with_config(WorldgenConfig::preset(preset))
         .build()
+}
+
+/// Draws the bare cells of a tiny graph of each tessellation as an SVG icon.
+fn icons(out: &Path) -> Result<(), Box<dyn Error>> {
+    std::fs::create_dir_all(out)?;
+    for (name, tessellation) in tessellations(170, 0.0) {
+        let path = out.join(name).with_extension("svg");
+        std::fs::write(&path, icon(&WorldGraph::new(tessellation, SEED, None)?))?;
+        println!("wrote {}", path.display());
+    }
+    Ok(())
+}
+
+/// Orthographic view of the cells of `graph` from above, or face on for a plane, with the outer
+/// face of a ring in grey.
+fn icon(graph: &WorldGraph) -> String {
+    const WIDTH: f32 = 120.0;
+    const HEIGHT: f32 = 90.0;
+    let view = Vec3::new(0.0, 0.6, 0.8);
+    let up = view.cross(Vec3::X);
+    let sun = (view * 0.8 - Vec3::X * 0.45 + up * 0.45).normalize();
+    let tessellation = graph.tessellation();
+    let place = |p: Vec3| match tessellation {
+        Tessellation::TorusHex { aspect_ratio, .. }
+        | Tessellation::VoronoiTorus { aspect_ratio, .. } => {
+            let (sin, cos) = libm::sincosf(PI * (p.y + 0.5));
+            let around = direction(PI * p.x / aspect_ratio, 0.0);
+            around * (aspect_ratio + cos) + Vec3::Y * sin
+        }
+        Tessellation::PlanarHex { .. }
+        | Tessellation::PlanarSquare { .. }
+        | Tessellation::VoronoiPlane { .. } => Vec3::X * p.x + up * p.y,
+        _ => p,
+    };
+    let is_ring = matches!(
+        tessellation,
+        Tessellation::RingHex { .. } | Tessellation::VoronoiRing { .. }
+    );
+    let corners: Vec<Vec3> = graph.dual_vertices().iter().map(|&p| place(p)).collect();
+    let (min, max) = corners
+        .iter()
+        .fold((Vec3::MAX, Vec3::MIN), |(min, max), &p| {
+            let p = Vec3::new(p.dot(Vec3::X), -p.dot(up), 0.0);
+            (min.min(p), max.max(p))
+        });
+    let scale = ((WIDTH - 2.0) / (max.x - min.x)).min((HEIGHT - 2.0) / (max.y - min.y));
+    let middle = (min + max) / 2.0;
+
+    let mut cells = Vec::new();
+    for i in 0..graph.cell_count() {
+        let polygon: Vec<Vec3> = graph
+            .cell_polygon(CellId(i))
+            .iter()
+            .map(|&k| corners[k as usize])
+            .collect();
+        let center = polygon.iter().sum::<Vec3>() / polygon.len() as f32;
+        let normal: Vec3 = (0..polygon.len())
+            .map(|k| (polygon[k] - center).cross(polygon[(k + 1) % polygon.len()] - center))
+            .sum();
+        let front = normal.dot(view) > 0.0;
+        let color = if front || !is_ring {
+            lit(
+                [84, 160, 214],
+                0.55 + 0.5 * normal.normalize().dot(sun).max(0.0),
+            )
+        } else {
+            [110.0, 118.0, 132.0]
+        };
+        let [r, g, b] = color.map(|c| c as u8);
+        let points: Vec<String> = polygon
+            .iter()
+            .map(|p| {
+                let x = (p.dot(Vec3::X) - middle.x) * scale + WIDTH / 2.0;
+                let y = (-p.dot(up) - middle.y) * scale + HEIGHT / 2.0;
+                format!("{x:.1},{y:.1}")
+            })
+            .collect();
+        let path = format!(
+            "<path fill=\"#{r:02x}{g:02x}{b:02x}\" d=\"M{}z\"/>\n",
+            points.join(" ")
+        );
+        cells.push((center.dot(view), path));
+    }
+    // The farthest first, so that the nearest cover them.
+    cells.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let cells: String = cells.into_iter().map(|(_, path)| path).collect();
+    format!(
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 {WIDTH} {HEIGHT}\" \
+         stroke=\"#17344f\" stroke-linejoin=\"round\">\n{cells}</svg>\n"
+    )
 }
 
 /// Point of the unit sphere, with longitude growing eastwards.
@@ -231,10 +421,21 @@ fn grid(images: &[Image], cols: usize, gap: usize) -> Image {
     }
 }
 
+/// Squared distance of `cell` from `target`, across the periodic sides of a torus.
+fn distance_squared(graph: &WorldGraph, cell: u32, target: Vec3) -> f32 {
+    let mut offset = graph.cell_position()[cell as usize] - target;
+    if let Tessellation::TorusHex { aspect_ratio, .. }
+    | Tessellation::VoronoiTorus { aspect_ratio, .. } = graph.tessellation()
+    {
+        let period = Vec3::new(2.0 * aspect_ratio, 2.0, 1.0);
+        offset -= period * (offset / period).round();
+    }
+    offset.length_squared()
+}
+
 /// Moves `cell` to the cell nearest to `target`, walking the graph.
 fn walk(graph: &WorldGraph, cell: &mut u32, target: Vec3) {
-    let positions = graph.cell_position();
-    let distance = |i: u32| positions[i as usize].distance_squared(target);
+    let distance = |i: u32| distance_squared(graph, i, target);
     loop {
         let next = graph
             .neighbors(CellId(*cell))
@@ -319,6 +520,57 @@ fn map(graph: &WorldGraph, colors: &[[u8; 3]], width: usize) -> Image {
             direction(x * scale - PI, PI / 2.0 - y * scale),
         );
         Some(lit(colors[cell as usize], 1.0))
+    })
+}
+
+/// Plane seen from above.
+fn plane(graph: &WorldGraph, colors: &[[u8; 3]], width: usize, aspect_ratio: f32) -> Image {
+    let scale = 2.0 * aspect_ratio / width as f32;
+    let mut cell = 0;
+    Image::render(width, (width as f32 / aspect_ratio) as usize, |x, y| {
+        let point = Vec3::new(x * scale - aspect_ratio, 1.0 - y * scale, 0.0);
+        walk(graph, &mut cell, point);
+        Some(lit(colors[cell as usize], 1.0))
+    })
+}
+
+/// Orthographic view of a torus rolled up into a doughnut with a tube of radius 1, its north pole
+/// row on top.
+fn torus(
+    graph: &WorldGraph,
+    colors: &[[u8; 3]],
+    width: usize,
+    height: usize,
+    aspect_ratio: f32,
+) -> Image {
+    let reach = aspect_ratio + 1.0;
+    let view = Vec3::new(0.0, 0.6, 0.8);
+    let up = view.cross(Vec3::X);
+    let sun = (view * 0.8 - Vec3::X * 0.45 + up * 0.45).normalize();
+    let scale = 2.0 * reach / (width - 2) as f32;
+    let mut cell = 0;
+    Image::render(width, height, |x, y| {
+        let (x, y) = (x - width as f32 / 2.0, height as f32 / 2.0 - y);
+        let mut point = (Vec3::X * x + up * y) * scale + view * reach;
+        // Steps along the ray by the distance from the surface, until it is reached or passed.
+        let normal = loop {
+            let axis = Vec3::new(point.x, 0.0, point.z).normalize_or_zero() * aspect_ratio;
+            let distance = point.distance(axis) - 1.0;
+            if distance < 1e-3 {
+                break point - axis;
+            }
+            point -= view * distance;
+            if point.dot(view) < -reach {
+                return None;
+            }
+        };
+        let around = libm::atan2f(-point.z, point.x);
+        let outwards = libm::hypotf(point.x, point.z) - aspect_ratio;
+        let tube = libm::atan2f(point.y, outwards);
+        let flat = Vec3::new(aspect_ratio * around / PI, tube / PI - 0.5, 0.0);
+        let light = 0.45 + 0.65 * normal.dot(sun).max(0.0);
+        walk(graph, &mut cell, flat);
+        Some(lit(colors[cell as usize], light))
     })
 }
 
