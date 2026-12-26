@@ -83,14 +83,14 @@ fn main() -> Result<(), Box<dyn Error>> {
         WorldPreset::Continents,
     )?;
     let turn = most_land(&world, |a| Vec3::new(libm::sinf(a), 0.0, -libm::cosf(a)));
-    ring(&world.graph, &relief(&world), 1200, 840, turn, false).save(&out.join("ring.png"))?;
+    ring(&world.graph, &relief(&world), 1200, 840, turn).save(&out.join("ring.png"))?;
     topologies(&out.join("topologies"))
 }
 
-/// Draws one small world with visible cells for each tessellation.
+/// Draws one world for each tessellation.
 fn topologies(out: &Path) -> Result<(), Box<dyn Error>> {
     std::fs::create_dir_all(out)?;
-    let max_cells = 1_000;
+    let max_cells = 150_000;
     let jitter = DEFAULT_JITTER;
     let (width_ratio, overshoot) = (0.1, 0.1);
     for (name, tessellation) in [
@@ -159,7 +159,7 @@ fn topologies(out: &Path) -> Result<(), Box<dyn Error>> {
             | Tessellation::QuadSphere { .. }
             | Tessellation::VoronoiSphere { .. } => {
                 let longitude = most_land(&world, |a| direction(a, 0.25));
-                globe(graph, &colors, 480, longitude, true)
+                globe(graph, &colors, 480, longitude, false)
             }
             Tessellation::PlanarHex { aspect_ratio, .. }
             | Tessellation::PlanarSquare { aspect_ratio, .. }
@@ -172,7 +172,7 @@ fn topologies(out: &Path) -> Result<(), Box<dyn Error>> {
             }
             Tessellation::RingHex { .. } | Tessellation::VoronoiRing { .. } => {
                 let turn = most_land(&world, |a| Vec3::new(libm::sinf(a), 0.0, -libm::cosf(a)));
-                ring(graph, &colors, 480, 336, turn, true)
+                ring(graph, &colors, 480, 336, turn)
             }
         };
         image.save(&out.join(name).with_extension("png"))?;
@@ -365,30 +365,6 @@ fn border_distance(graph: &WorldGraph, cell: u32, point: Vec3) -> f32 {
         .fold(f32::MAX, f32::min)
 }
 
-/// Color at `point` of a plane, torus or ring with its cell outlines, moving `cell` there.
-fn outlined(
-    graph: &WorldGraph,
-    colors: &[[u8; 3]],
-    cell: &mut u32,
-    point: Vec3,
-    light: f32,
-) -> [f32; 3] {
-    walk(graph, cell, point);
-    // Cells are Voronoi polygons: their sides bisect the segments between the centers.
-    let own = distance_squared(graph, *cell, point);
-    let border = graph
-        .neighbors(CellId(*cell))
-        .map(|(edge, j)| {
-            (distance_squared(graph, j.0, point) - own) / (2.0 * graph.edge_distance()[edge.id()])
-        })
-        .fold(f32::MAX, f32::min);
-    let outline = border < 0.045 * graph.cell_area()[*cell as usize].sqrt();
-    lit(
-        colors[*cell as usize],
-        if outline { 0.6 * light } else { light },
-    )
-}
-
 fn lit(color: [u8; 3], light: f32) -> [f32; 3] {
     color.map(|c| (f32::from(c) * light).min(255.0))
 }
@@ -450,18 +426,19 @@ fn map(graph: &WorldGraph, colors: &[[u8; 3]], width: usize) -> Image {
     })
 }
 
-/// Plane with its cell outlines, seen from above.
+/// Plane seen from above.
 fn plane(graph: &WorldGraph, colors: &[[u8; 3]], width: usize, aspect_ratio: f32) -> Image {
     let scale = 2.0 * aspect_ratio / width as f32;
     let mut cell = 0;
     Image::render(width, (width as f32 / aspect_ratio) as usize, |x, y| {
         let point = Vec3::new(x * scale - aspect_ratio, 1.0 - y * scale, 0.0);
-        Some(outlined(graph, colors, &mut cell, point, 1.0))
+        walk(graph, &mut cell, point);
+        Some(lit(colors[cell as usize], 1.0))
     })
 }
 
 /// Orthographic view of a torus rolled up into a doughnut with a tube of radius 1, its north pole
-/// row on top, with its cell outlines.
+/// row on top.
 fn torus(
     graph: &WorldGraph,
     colors: &[[u8; 3]],
@@ -495,20 +472,14 @@ fn torus(
         let tube = libm::atan2f(point.y, outwards);
         let flat = Vec3::new(aspect_ratio * around / PI, tube / PI - 0.5, 0.0);
         let light = 0.45 + 0.65 * normal.dot(sun).max(0.0);
-        Some(outlined(graph, colors, &mut cell, flat, light))
+        walk(graph, &mut cell, flat);
+        Some(lit(colors[cell as usize], light))
     })
 }
 
-/// Perspective view of a ring turned by `turn`: the world on the inner face, with the cell
-/// outlines on request, and a bare hull on the outer one.
-fn ring(
-    graph: &WorldGraph,
-    colors: &[[u8; 3]],
-    width: usize,
-    height: usize,
-    turn: f32,
-    outlines: bool,
-) -> Image {
+/// Perspective view of a ring turned by `turn`: the world on the inner face, a bare hull on the
+/// outer one.
+fn ring(graph: &WorldGraph, colors: &[[u8; 3]], width: usize, height: usize, turn: f32) -> Image {
     let half = graph
         .cell_position()
         .iter()
@@ -545,11 +516,8 @@ fn ring(
             inner.y,
             inner.x * sin + inner.z * cos,
         );
-        let light = 0.7 + 0.35 * (-Vec3::new(inner.x, 0.0, inner.z).dot(sun)).max(0.0);
-        if outlines {
-            return Some(outlined(graph, colors, &mut cell, turned, light));
-        }
         walk(graph, &mut cell, turned);
-        Some(lit(colors[cell as usize], light))
+        let light = -Vec3::new(inner.x, 0.0, inner.z).dot(sun);
+        Some(lit(colors[cell as usize], 0.7 + 0.35 * light.max(0.0)))
     })
 }
