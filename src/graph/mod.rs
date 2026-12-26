@@ -235,6 +235,7 @@ impl TryFrom<WorldGraphData> for WorldGraph {
     type Error = WorldgenError;
 
     fn try_from(data: WorldGraphData) -> Result<Self, Self::Error> {
+        data.latitudes.validate(data.tessellation)?;
         let graph = Self {
             tessellation: data.tessellation,
             latitudes: data.latitudes,

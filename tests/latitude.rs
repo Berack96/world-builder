@@ -239,4 +239,7 @@ fn latitudes_survive_serialization_and_older_graphs_load() {
         assert_eq!(back.latitudes(), latitudes);
         assert_eq!(back.cell_latitude(), graph.cell_latitude());
     }
+    let mut value = serde_json::to_value(graph(bordered()[0], Latitudes::Surface)).unwrap();
+    value["latitudes"] = serde_json::to_value(axis).unwrap();
+    assert!(serde_json::from_value::<WorldGraph>(value).is_err());
 }
