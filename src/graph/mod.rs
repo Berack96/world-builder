@@ -5,6 +5,7 @@ mod dual;
 mod flat;
 mod goldberg;
 mod icosphere;
+mod latitude;
 mod quad;
 mod voronoi;
 
@@ -12,10 +13,13 @@ use bergraph::graph_edges::{AdjCsr, GraphEdgeStorage};
 use bergraph::graph_view::GraphView;
 use bergraph::{Graph, GraphBuilder, VertexId};
 use glam::{DVec2, DVec3, Vec3};
-use serde::{Deserialize, Serialize};
+use serde::ser::SerializeStruct;
+use serde::{Deserialize, Serialize, Serializer};
 
 use crate::progress::{BuildStep, GraphStep, Progress};
 use crate::{WorldgenError, par};
+
+pub use latitude::Latitudes;
 
 /// Dense identifier of a cell (node of the dual graph).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -152,10 +156,11 @@ impl Tessellation {
 
 /// Metric and geometric graph of the world surface (SoA + CSR layout). Cell fields are indexed
 /// by [`CellId`], edge fields by [`EdgeId::id`].
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Deserialize)]
 #[serde(try_from = "WorldGraphData")]
 pub struct WorldGraph {
     tessellation: Tessellation,
+    latitudes: Latitudes,
     cell_count: u32,
     topology: Graph<(), AdjCsr>,
     edge_distance: Vec<f32>,
@@ -173,10 +178,42 @@ pub struct WorldGraph {
     cell_polygon_vertices: Vec<u32>,
 }
 
+impl Serialize for WorldGraph {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        // Binary formats read the fields by position, so there none can be left out.
+        let skip = serializer.is_human_readable() && self.latitudes.is_surface();
+        let mut s = serializer.serialize_struct("WorldGraph", 17 - usize::from(skip))?;
+        s.serialize_field("tessellation", &self.tessellation)?;
+        if skip {
+            s.skip_field("latitudes")?;
+        } else {
+            s.serialize_field("latitudes", &self.latitudes)?;
+        }
+        s.serialize_field("cell_count", &self.cell_count)?;
+        s.serialize_field("topology", &self.topology)?;
+        s.serialize_field("edge_distance", &self.edge_distance)?;
+        s.serialize_field("edge_shared_length", &self.edge_shared_length)?;
+        s.serialize_field("edge_direction", &self.edge_direction)?;
+        s.serialize_field("cell_position", &self.cell_position)?;
+        s.serialize_field("cell_normal", &self.cell_normal)?;
+        s.serialize_field("cell_tangent_east", &self.cell_tangent_east)?;
+        s.serialize_field("cell_tangent_north", &self.cell_tangent_north)?;
+        s.serialize_field("cell_area", &self.cell_area)?;
+        s.serialize_field("cell_latitude", &self.cell_latitude)?;
+        s.serialize_field("cell_is_boundary", &self.cell_is_boundary)?;
+        s.serialize_field("dual_vertices", &self.dual_vertices)?;
+        s.serialize_field("cell_polygon_offsets", &self.cell_polygon_offsets)?;
+        s.serialize_field("cell_polygon_vertices", &self.cell_polygon_vertices)?;
+        s.end()
+    }
+}
+
 /// Serialized fields of a [`WorldGraph`], checked before they become one.
 #[derive(Deserialize)]
 struct WorldGraphData {
     tessellation: Tessellation,
+    #[serde(default)]
+    latitudes: Latitudes,
     cell_count: u32,
     topology: Graph<(), AdjCsr>,
     edge_distance: Vec<f32>,
@@ -200,6 +237,7 @@ impl TryFrom<WorldGraphData> for WorldGraph {
     fn try_from(data: WorldGraphData) -> Result<Self, Self::Error> {
         let graph = Self {
             tessellation: data.tessellation,
+            latitudes: data.latitudes,
             cell_count: data.cell_count,
             topology: data.topology,
             edge_distance: data.edge_distance,
@@ -239,11 +277,46 @@ impl WorldGraph {
         seed: u64,
         lloyd_iterations: Option<u32>,
     ) -> Result<Self, WorldgenError> {
-        Self::new_with(tessellation, seed, lloyd_iterations, &mut Progress::none())
+        Self::new_with_latitudes(tessellation, Latitudes::Surface, seed, lloyd_iterations)
     }
 
-    /// [`Self::new`], reporting its steps to `progress`.
+    /// [`Self::new`], with the latitudes, east and north of the cells assigned by `latitudes`.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::new`], and [`WorldgenError::InvalidParameter`] if `latitudes` is out of range
+    /// or does not apply to the surface of `tessellation`.
+    pub fn new_with_latitudes(
+        tessellation: Tessellation,
+        latitudes: Latitudes,
+        seed: u64,
+        lloyd_iterations: Option<u32>,
+    ) -> Result<Self, WorldgenError> {
+        Self::new_with(
+            tessellation,
+            latitudes,
+            seed,
+            lloyd_iterations,
+            &mut Progress::none(),
+        )
+    }
+
+    /// [`Self::new_with_latitudes`], reporting its steps to `progress`.
     pub(crate) fn new_with(
+        tessellation: Tessellation,
+        latitudes: Latitudes,
+        seed: u64,
+        lloyd_iterations: Option<u32>,
+        progress: &mut Progress,
+    ) -> Result<Self, WorldgenError> {
+        latitudes.validate(tessellation)?;
+        let mut graph = Self::tessellate(tessellation, seed, lloyd_iterations, progress)?;
+        graph.assign_latitudes(latitudes);
+        Ok(graph)
+    }
+
+    /// Graph of `tessellation` with [`Latitudes::Surface`].
+    fn tessellate(
         tessellation: Tessellation,
         seed: u64,
         lloyd_iterations: Option<u32>,
@@ -589,6 +662,7 @@ impl WorldGraph {
         let dual_vertices = par::map(centers.len(), |i| centers[i].as_vec3());
         let graph = Self {
             tessellation,
+            latitudes: Latitudes::Surface,
             cell_count: n as u32,
             topology,
             edge_distance,
@@ -715,6 +789,7 @@ impl WorldGraph {
         });
         let graph = Self {
             tessellation,
+            latitudes: Latitudes::Surface,
             cell_count: n as u32,
             topology,
             edge_distance,
@@ -839,6 +914,11 @@ impl WorldGraph {
         self.tessellation
     }
 
+    /// How the latitudes of the cells were assigned.
+    pub fn latitudes(&self) -> Latitudes {
+        self.latitudes
+    }
+
     /// Number of cells.
     pub fn cell_count(&self) -> u32 {
         self.cell_count
@@ -899,7 +979,7 @@ impl WorldGraph {
         &self.cell_area
     }
 
-    /// Latitude in [-1.0 (South Pole), +1.0 (North Pole)].
+    /// Latitude in [-1.0 (South Pole), +1.0 (North Pole)], as assigned by [`Latitudes`].
     pub fn cell_latitude(&self) -> &[f32] {
         &self.cell_latitude
     }

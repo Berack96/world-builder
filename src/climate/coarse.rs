@@ -1,5 +1,5 @@
-//! Coarser graph of the same tessellation the climate is solved on, with the moves of cell
-//! values between it and the graph of the world.
+//! Coarser graph of the same tessellation and latitudes the climate is solved on, with the
+//! moves of cell values between it and the graph of the world.
 
 use core::ops::{Add, Mul};
 
@@ -24,8 +24,8 @@ pub(crate) struct Coarse {
 }
 
 impl Coarse {
-    /// Graph of the tessellation of `fine` with `cells` cells, and the nearest coarse cell of
-    /// each fine cell.
+    /// Graph of the tessellation and latitudes of `fine` with `cells` cells, and the nearest
+    /// coarse cell of each fine cell.
     pub(super) fn new(fine: &WorldGraph, cells: usize) -> Result<Self, WorldgenError> {
         let mut tessellation = fine.tessellation();
         tessellation.set_max_cells(cells);
@@ -40,7 +40,7 @@ impl Coarse {
             }
             _ => Vec3::ZERO,
         };
-        let graph = WorldGraph::new(tessellation, 0, None)?;
+        let graph = WorldGraph::new_with_latitudes(tessellation, fine.latitudes(), 0, None)?;
         let mut coarse = Self {
             graph,
             nearest: Vec::new(),
