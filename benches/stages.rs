@@ -62,6 +62,15 @@ fn tessellation(name: &str, max_cells: usize) -> Tessellation {
             width_ratio,
             overshoot,
         },
+        "wrap" => Tessellation::WrapHex {
+            max_cells,
+            aspect_ratio,
+            jitter,
+        },
+        "voronoi-wrap" => Tessellation::VoronoiWrap {
+            max_cells,
+            aspect_ratio,
+        },
         _ => panic!("unknown topology {name}"),
     }
 }
@@ -116,7 +125,8 @@ fn main() {
     let runs: usize = var("WB_RUNS", "3").parse().expect("WB_RUNS");
     let topologies = var(
         "WB_TOPOLOGIES",
-        "goldberg,quad,voronoi-sphere,plane,square,torus,voronoi-plane,voronoi-torus,ring,voronoi-ring",
+        "goldberg,quad,voronoi-sphere,plane,square,torus,voronoi-plane,voronoi-torus,ring,voronoi-ring,\
+         wrap,voronoi-wrap",
     );
     let config = WorldgenConfig::default();
     println!("{cells} cells, best of {runs} runs, seconds");

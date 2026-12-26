@@ -137,6 +137,11 @@ fn flat_graphs() -> Vec<WorldGraph> {
             overshoot: 0.2,
             jitter: DEFAULT_JITTER,
         },
+        Tessellation::WrapHex {
+            max_cells: 5000,
+            aspect_ratio: 1.5,
+            jitter: DEFAULT_JITTER,
+        },
     ];
     tessellations
         .into_iter()

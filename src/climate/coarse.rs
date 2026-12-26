@@ -19,7 +19,7 @@ pub(crate) struct Coarse {
     nearest: Vec<u32>,
     /// Squared reach of the interpolation around each coarse cell.
     reach2: Vec<f32>,
-    /// Period of the torus domain on its `x` and `y` axes, zero elsewhere.
+    /// Period of a flat domain on its `x` and `y` axes, zero on an open axis.
     period: Vec3,
 }
 
@@ -33,6 +33,10 @@ impl Coarse {
             Tessellation::TorusHex { aspect_ratio, .. }
             | Tessellation::VoronoiTorus { aspect_ratio, .. } => {
                 Vec3::new(2.0 * aspect_ratio, 2.0, 0.0)
+            }
+            Tessellation::WrapHex { aspect_ratio, .. }
+            | Tessellation::VoronoiWrap { aspect_ratio, .. } => {
+                Vec3::new(2.0 * aspect_ratio, 0.0, 0.0)
             }
             _ => Vec3::ZERO,
         };
@@ -66,7 +70,7 @@ impl Coarse {
         Ok(coarse)
     }
 
-    /// Squared distance between two points of the surface, across the seams of a torus.
+    /// Squared distance between two points of the surface, across the seams of a periodic domain.
     #[inline]
     fn distance2(&self, p: Vec3, q: Vec3) -> f32 {
         let mut d = p - q;
@@ -263,6 +267,10 @@ mod tests {
                 max_cells: 10_000,
                 aspect_ratio: 2.0,
             },
+            Tessellation::VoronoiWrap {
+                max_cells: 10_000,
+                aspect_ratio: 2.0,
+            },
         ] {
             let fine = WorldGraph::new(tessellation, 1, None).unwrap();
             let coarse = Coarse::new(&fine, 1000).unwrap();
@@ -274,6 +282,12 @@ mod tests {
                     .map(|&q| coarse.distance2(p, q))
                     .fold(f32::INFINITY, f32::min);
                 assert_eq!(coarse.distance2(p, sites[c as usize]), closest);
+            }
+            for (c, &p) in sites.iter().enumerate() {
+                for (edge, j) in coarse.graph.neighbors(CellId(c as u32)) {
+                    let d = coarse.distance2(p, sites[j.0 as usize]).sqrt();
+                    assert!(d <= 1.001 * coarse.graph.edge_distance()[edge.id()]);
+                }
             }
             let ones = vec![1.0f32; sites.len()];
             for value in coarse.weights(&fine, None).apply(&ones) {

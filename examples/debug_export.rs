@@ -9,8 +9,9 @@
 //! ```
 //!
 //! Topologies: `goldberg` (default), `quad`, `voronoi-sphere`, `plane`, `square`, `torus`,
-//! `ring`, `voronoi-plane`, `voronoi-torus`, `voronoi-ring`. Spheres are drawn
-//! equirectangular, planes and tori in their `(u, v)` domain, rings unrolled around their axis.
+//! `ring`, `voronoi-plane`, `voronoi-torus`, `voronoi-ring`, `wrap`, `voronoi-wrap`. Spheres are
+//! drawn equirectangular, flat maps and tori in their `(u, v)` domain, rings unrolled around
+//! their axis.
 
 use std::error::Error;
 use std::fs::File;
@@ -176,6 +177,21 @@ fn tessellation(name: &str, max_cells: usize) -> Result<(Tessellation, Projectio
                 overshoot,
             },
             Projection::Ring,
+        ),
+        "wrap" => (
+            Tessellation::WrapHex {
+                max_cells,
+                aspect_ratio,
+                jitter,
+            },
+            Projection::Plane,
+        ),
+        "voronoi-wrap" => (
+            Tessellation::VoronoiWrap {
+                max_cells,
+                aspect_ratio,
+            },
+            Projection::Plane,
         ),
         _ => return Err(format!("unknown topology {name}")),
     })
@@ -362,6 +378,25 @@ fn unroll(projection: Projection, p: Vec3) -> (f32, f32) {
     }
 }
 
+/// Squared distance of `cell` from `target`, across the periodic sides of a flat map.
+pub fn distance_squared(graph: &WorldGraph, cell: u32, target: Vec3) -> f32 {
+    let mut offset = graph.cell_position()[cell as usize] - target;
+    let period = match graph.tessellation() {
+        Tessellation::TorusHex { aspect_ratio, .. }
+        | Tessellation::VoronoiTorus { aspect_ratio, .. } => {
+            Vec3::new(2.0 * aspect_ratio, 2.0, 1.0)
+        }
+        // A period this long never wraps.
+        Tessellation::WrapHex { aspect_ratio, .. }
+        | Tessellation::VoronoiWrap { aspect_ratio, .. } => {
+            Vec3::new(2.0 * aspect_ratio, f32::MAX, 1.0)
+        }
+        _ => return offset.length_squared(),
+    };
+    offset -= period * (offset / period).round();
+    offset.length_squared()
+}
+
 /// Draws each pixel with the color of the cell nearest to its point of the surface, found by
 /// walking the graph from the previous pixel's cell towards it.
 fn write_png(
@@ -383,6 +418,11 @@ fn write_png(
     if let Projection::Sphere = projection {
         (y0, y1) = (-std::f32::consts::FRAC_PI_2, std::f32::consts::FRAC_PI_2);
     }
+    if let Tessellation::WrapHex { aspect_ratio, .. }
+    | Tessellation::VoronoiWrap { aspect_ratio, .. } = graph.tessellation()
+    {
+        (x0, x1) = (-aspect_ratio, aspect_ratio);
+    }
     let height = ((width as f32 * (y1 - y0) / (x1 - x0)).round() as usize).max(1);
     let mut image = vec![0u8; width * height * 3];
     let mut cell = 0u32;
@@ -396,12 +436,12 @@ fn write_png(
                     .neighbors(CellId(cell))
                     .map(|(_, j)| j.0)
                     .min_by(|&a, &b| {
-                        let da = positions[a as usize].distance_squared(target);
-                        da.total_cmp(&positions[b as usize].distance_squared(target))
+                        let da = distance_squared(graph, a, target);
+                        da.total_cmp(&distance_squared(graph, b, target))
                     })
                     .expect("cells have neighbors");
-                let here = positions[cell as usize].distance_squared(target);
-                if positions[best as usize].distance_squared(target) < here {
+                let here = distance_squared(graph, cell, target);
+                if distance_squared(graph, best, target) < here {
                     cell = best;
                 } else {
                     break;
@@ -422,11 +462,14 @@ fn write_png(
 }
 
 /// Writes every cell as a fan of triangles around its center, with its own vertices so its
-/// color stays flat. Polygons across a torus seam are unwrapped around their cell.
+/// color stays flat. Polygons across a seam are unwrapped around their cell.
 fn write_obj(path: &Path, graph: &WorldGraph, colors: &[[u8; 3]]) -> Result<(), Box<dyn Error>> {
-    let torus = matches!(
+    let periodic = matches!(
         graph.tessellation(),
-        Tessellation::TorusHex { .. } | Tessellation::VoronoiTorus { .. }
+        Tessellation::TorusHex { .. }
+            | Tessellation::VoronoiTorus { .. }
+            | Tessellation::WrapHex { .. }
+            | Tessellation::VoronoiWrap { .. }
     );
     let span = graph
         .cell_position()
@@ -440,7 +483,7 @@ fn write_obj(path: &Path, graph: &WorldGraph, colors: &[[u8; 3]]) -> Result<(), 
         let polygon = graph.cell_polygon(CellId(i));
         let corners = polygon.iter().map(|&v| {
             let mut p = graph.dual_vertices()[v as usize];
-            if torus {
+            if periodic {
                 for axis in 0..2 {
                     let d = p[axis] - center[axis];
                     if d.abs() > span[axis] {

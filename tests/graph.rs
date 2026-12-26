@@ -367,6 +367,14 @@ fn flat_graphs() -> Vec<WorldGraph> {
             },
             seed,
         ));
+        graphs.push(grid(
+            Tessellation::WrapHex {
+                max_cells: 1000,
+                aspect_ratio: 2.0,
+                jitter,
+            },
+            seed,
+        ));
     }
     graphs
 }
@@ -394,6 +402,13 @@ fn voronoi_flat_graphs() -> Vec<WorldGraph> {
                 // The last ring is wide enough to be cut at 1 + overshoot.
                 width_ratio: if seed == 2 { 0.5 } else { 0.3 },
                 overshoot: 0.1,
+            },
+            seed,
+        ));
+        graphs.push(grid(
+            Tessellation::VoronoiWrap {
+                max_cells,
+                aspect_ratio: 1.5,
             },
             seed,
         ));
@@ -435,18 +450,34 @@ fn tiny_grids() -> Vec<WorldGraph> {
         },
         0,
     ));
+    graphs.push(grid(
+        Tessellation::WrapHex {
+            max_cells: 6,
+            aspect_ratio: 2.0,
+            jitter: 0.0,
+        },
+        0,
+    ));
     graphs
 }
 
-/// Offset from cell `i` to `v` on the tangent plane of `i`, with the minimum image on the torus.
+/// Offset from cell `i` to `v` on the tangent plane of `i`, with the minimum image on the
+/// periodic axes.
 fn local(graph: &WorldGraph, i: usize, v: Vec3) -> Vec2 {
     let mut d = v - graph.cell_position()[i];
-    if let Tessellation::TorusHex { aspect_ratio, .. }
-    | Tessellation::VoronoiTorus { aspect_ratio, .. } = graph.tessellation()
-    {
-        let period = Vec2::new(2.0 * aspect_ratio, 2.0);
-        let wrapped = d.truncate() - period * (d.truncate() / period).round();
-        d = wrapped.extend(0.0);
+    match graph.tessellation() {
+        Tessellation::TorusHex { aspect_ratio, .. }
+        | Tessellation::VoronoiTorus { aspect_ratio, .. } => {
+            let period = Vec2::new(2.0 * aspect_ratio, 2.0);
+            let wrapped = d.truncate() - period * (d.truncate() / period).round();
+            d = wrapped.extend(0.0);
+        }
+        Tessellation::WrapHex { aspect_ratio, .. }
+        | Tessellation::VoronoiWrap { aspect_ratio, .. } => {
+            let period = 2.0 * aspect_ratio;
+            d.x -= period * (d.x / period).round();
+        }
+        _ => {}
     }
     Vec2::new(
         d.dot(graph.cell_tangent_east()[i]),
@@ -461,7 +492,8 @@ fn grids_fit_max_cells_and_flag_their_borders() {
             Tessellation::PlanarSquare { max_cells, .. } => (max_cells, 4),
             Tessellation::PlanarHex { max_cells, .. }
             | Tessellation::TorusHex { max_cells, .. }
-            | Tessellation::RingHex { max_cells, .. } => (max_cells, 6),
+            | Tessellation::RingHex { max_cells, .. }
+            | Tessellation::WrapHex { max_cells, .. } => (max_cells, 6),
             _ => unreachable!(),
         };
         assert!(graph.cell_count() as usize <= max_cells);
@@ -526,7 +558,9 @@ fn grid_euler_characteristic_counts_border_sides() {
             Tessellation::TorusHex { .. }
             | Tessellation::RingHex { .. }
             | Tessellation::VoronoiTorus { .. }
-            | Tessellation::VoronoiRing { .. } => 0,
+            | Tessellation::VoronoiRing { .. }
+            | Tessellation::WrapHex { .. }
+            | Tessellation::VoronoiWrap { .. } => 0,
             _ => 1,
         };
         assert_eq!(chi, expected, "{:?}", graph.tessellation());
@@ -545,7 +579,9 @@ fn grid_areas_cover_the_domain() {
             Tessellation::PlanarSquare { aspect_ratio, .. }
             | Tessellation::TorusHex { aspect_ratio, .. }
             | Tessellation::VoronoiPlane { aspect_ratio, .. }
-            | Tessellation::VoronoiTorus { aspect_ratio, .. } => 4.0 * f64::from(aspect_ratio),
+            | Tessellation::VoronoiTorus { aspect_ratio, .. }
+            | Tessellation::WrapHex { aspect_ratio, .. }
+            | Tessellation::VoronoiWrap { aspect_ratio, .. } => 4.0 * f64::from(aspect_ratio),
             Tessellation::RingHex { .. } | Tessellation::VoronoiRing { .. } => {
                 let y_max = graph
                     .cell_position()
@@ -644,7 +680,8 @@ fn grid_bases_directions_and_polygons_are_consistent() {
         let spread = match graph.tessellation() {
             Tessellation::VoronoiPlane { .. }
             | Tessellation::VoronoiTorus { .. }
-            | Tessellation::VoronoiRing { .. } => 4.0,
+            | Tessellation::VoronoiRing { .. }
+            | Tessellation::VoronoiWrap { .. } => 4.0,
             _ => 2.0,
         };
         assert!(max < spread * min, "metric jump: {min} {max}");
@@ -655,7 +692,8 @@ fn grid_bases_directions_and_polygons_are_consistent() {
 fn voronoi_flat_cells_are_about_max_cells_with_flagged_borders() {
     for graph in voronoi_flat_graphs() {
         let (max_cells, y_border) = match graph.tessellation() {
-            Tessellation::VoronoiPlane { max_cells, .. } => (max_cells, Some(1.0)),
+            Tessellation::VoronoiPlane { max_cells, .. }
+            | Tessellation::VoronoiWrap { max_cells, .. } => (max_cells, Some(1.0)),
             Tessellation::VoronoiTorus { max_cells, .. } => (max_cells, None),
             Tessellation::VoronoiRing {
                 max_cells,
@@ -935,6 +973,11 @@ fn jittered_grids_are_valid_or_rejected() {
                     max_cells: 2000,
                     width_ratio: 0.05,
                     overshoot: 0.1,
+                    jitter,
+                },
+                Tessellation::WrapHex {
+                    max_cells: 2000,
+                    aspect_ratio: 1.7,
                     jitter,
                 },
             ];
