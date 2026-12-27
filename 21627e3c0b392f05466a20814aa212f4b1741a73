@@ -1,0 +1,1 @@
+`WorldGraph` and `GeneratedWorld` saved by an earlier version in a binary format that reads fields by position (e.g. `postcard`) do not load: the graph has one more field. Generate the world again from its seed, tessellation and configuration. Worlds saved as JSON still load, and the existing API does not change.
