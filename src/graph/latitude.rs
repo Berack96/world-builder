@@ -92,7 +92,11 @@ impl WorldGraph {
                 let axis = axis.as_dvec3().normalize();
                 let cells = par::map(self.cell_position.len(), |i| {
                     let normal = self.cell_normal[i].as_dvec3().normalize();
-                    around_pole(self.cell_position[i].as_dvec3().normalize(), normal, axis)
+                    around_pole(
+                        self.cell_position[i].as_dvec3().normalize_or_zero(),
+                        normal,
+                        axis,
+                    )
                 });
                 for (i, (latitude, east, north)) in cells.into_iter().enumerate() {
                     self.cell_latitude[i] = latitude;

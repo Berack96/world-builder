@@ -14,6 +14,9 @@ use crate::{WorldgenError, par};
 /// Relative rounding of the `f32` coordinates.
 const ROUNDING: f64 = f32::EPSILON as f64;
 
+/// Smallest area of a cell, well above where the products of `f32` areas vanish.
+const MIN_AREA: f64 = 1e-20;
+
 /// Cells of any orientable surface, for [`WorldGraph::from_mesh`].
 ///
 /// Lengths are in planet radii, the unit of every distance in the configuration: a planet has a
@@ -104,6 +107,11 @@ impl WorldGraph {
             // Voronoi diagram: such a side still has a length.
             let side = (x - y).length().max(ROUNDING * x.abs().max_element());
             let twin = csr.twin(id).expect("the graph is undirected");
+            if shapes[a as usize].0.dot(shapes[b as usize].0) < -1.0 + 1e-6 {
+                return Err(WorldgenError::DegenerateMesh(
+                    "two neighbors are folded onto each other",
+                ));
+            }
             for (e, i, j) in [(id.id(), a, b), (twin.id(), b, a)] {
                 let chord = centers[j as usize].as_dvec3() - centers[i as usize].as_dvec3();
                 let normal = shapes[i as usize].0;
@@ -159,12 +167,17 @@ impl WorldGraph {
 
     /// Graph of the mesh in `data`: its derived fields are computed again, never trusted.
     pub(super) fn from_mesh_data(data: WorldGraphData) -> Result<Self, WorldgenError> {
-        let polygons = data.cell_polygon_offsets.windows(2).map(|w| {
-            let polygon = w[0] as usize..w[1] as usize;
-            data.cell_polygon_vertices.get(polygon).map(<[u32]>::to_vec)
+        let (offsets, vertices) = (data.cell_polygon_offsets, data.cell_polygon_vertices);
+        let polygons = offsets.windows(2).map(|w| {
+            let polygon = vertices.get(w[0] as usize..w[1] as usize);
+            polygon.map(<[u32]>::to_vec)
         });
         let polygons = polygons
             .collect::<Option<_>>()
+            .filter(|_| {
+                offsets.first() == Some(&0)
+                    && offsets.last().map(|&o| o as usize) == Some(vertices.len())
+            })
             .ok_or(WorldgenError::DegenerateMesh(
                 "array lengths or indices do not match",
             ))?;
@@ -177,12 +190,26 @@ impl WorldGraph {
     }
 
     /// Whether the surface is a planet around the origin: a spherical tessellation, or a closed
-    /// mesh with every cell seen from outside.
+    /// mesh with the origin inside, which its cells cover once in every direction.
     pub(crate) fn is_sphere(&self) -> bool {
         match self.tessellation {
             Tessellation::Mesh => {
-                let mut cells = self.cell_position.iter().zip(&self.cell_normal);
-                !self.cell_is_boundary.contains(&true) && cells.all(|(p, n)| p.dot(*n) > 0.0)
+                if self.cell_is_boundary.contains(&true) {
+                    return false;
+                }
+                let direction = |p: Vec3| p.as_dvec3().normalize_or_zero();
+                let solid_angles = par::map(self.cell_position.len(), |i| {
+                    let p = direction(self.cell_position[i]);
+                    let polygon = self.cell_polygon(CellId(i as u32));
+                    let corner = |k: usize| {
+                        direction(self.dual_vertices[polygon[k % polygon.len()] as usize])
+                    };
+                    (0..polygon.len())
+                        .map(|k| dual::triangle_area(p, corner(k), corner(k + 1)))
+                        .sum::<f64>()
+                });
+                // The whole sphere with the origin inside, 0 with it outside.
+                solid_angles.iter().sum::<f64>() > core::f64::consts::TAU
             }
             tessellation => latitude::is_sphere(tessellation),
         }
@@ -271,8 +298,9 @@ fn shape(p: DVec3, polygon: &[DVec3]) -> Result<(DVec3, f64), WorldgenError> {
         sum + polygon[k].cross(polygon[(k + 1) % len])
     });
     let normal = doubled.normalize_or_zero();
-    if normal == DVec3::ZERO {
-        return Err(WorldgenError::DegenerateMesh("a cell has no area"));
+    let area = 0.5 * doubled.length();
+    if normal == DVec3::ZERO || area < MIN_AREA {
+        return Err(WorldgenError::DegenerateMesh("a cell has almost no area"));
     }
     // Corners a rounding of their `f32` coordinates away from a convex polygon are accepted.
     let largest = polygon.iter().fold(p.abs().max_element(), |m, &c| {
@@ -284,6 +312,13 @@ fn shape(p: DVec3, polygon: &[DVec3]) -> Result<(DVec3, f64), WorldgenError> {
         .iter()
         .map(|c| DVec2::new(c.dot(u), c.dot(v)))
         .collect();
+    // On a curved surface the center is above its corners, though by less than their distance.
+    let height = polygon.iter().map(|c| c.dot(normal)).sum::<f64>() / len as f64;
+    if flat.iter().all(|c| c.length() < height.abs()) {
+        return Err(WorldgenError::DegenerateMesh(
+            "a cell center is far from the plane of its polygon",
+        ));
+    }
     let mean = flat.iter().sum::<DVec2>() / len as f64;
     let mut winding = 0;
     for k in 0..len {
@@ -314,7 +349,7 @@ fn shape(p: DVec3, polygon: &[DVec3]) -> Result<(DVec3, f64), WorldgenError> {
             "a cell polygon crosses itself",
         ));
     }
-    Ok((normal, 0.5 * doubled.length()))
+    Ok((normal, area))
 }
 
 /// Undirected edges `[a, b, x, y]` in order, with cells `a < b` and the corners `x` and `y` of

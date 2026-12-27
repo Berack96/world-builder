@@ -239,8 +239,10 @@ fn unusual_sizes_never_panic() {
     let cube = built_in(Tessellation::QuadSphere { max_cells: 6 });
     let mut config = WorldgenConfig::default();
     config.tectonics.plate_count = 2;
+    config.climate.current_mixing_distance = 10.0;
+    config.climate.rain_distance = 10.0;
     for mesh in [two_squares(), mesh_of(&cube, |_| true), disc(500)] {
-        for scale in [1e-20, 1e-9, 1e-3, 1.0, 400.0] {
+        for scale in [4e-23, 1e-9, 1e-3, 1.0, 400.0] {
             let result = PlanetBuilder::from_mesh(scaled(mesh.clone(), scale), 1)
                 .with_config(config.clone())
                 .build();
@@ -295,11 +297,25 @@ fn latitudes_apply_to_the_surfaces_they_fit() {
     assert!(graph.cell_normal().iter().all(|&n| n.y > 0.999));
 }
 
+/// Some cells of a planet can face its center, as under an overhang.
+#[test]
+fn a_planet_is_a_closed_mesh_with_the_origin_inside() {
+    let axis = Latitudes::PoleAxis(Vec3::X);
+    // Moves the origin next to the surface of the tube, inside and outside of the doughnut.
+    for (x, planet) in [(-1.35, true), (-1.45, false)] {
+        let mut mesh = doughnut(80, 30);
+        for p in mesh.centers.iter_mut().chain(&mut mesh.corners) {
+            p.x += x;
+        }
+        assert_eq!(WorldGraph::from_mesh(mesh, axis).is_ok(), planet);
+    }
+}
+
 #[test]
 fn invalid_meshes_are_rejected() {
     assert!(WorldGraph::from_mesh(two_squares(), Latitudes::Surface).is_ok());
     type Change = fn(&mut CellMesh);
-    let cases: [(&str, Change); 19] = [
+    let cases: [(&str, Change); 22] = [
         ("one polygon per center", |m| m.centers.truncate(1)),
         ("two cells", |m| *m = CellMesh::default()),
         ("two cells", |m| {
@@ -312,7 +328,8 @@ fn invalid_meshes_are_rejected() {
         ("fewer than three", |m| m.polygons[0] = vec![0, 1]),
         ("does not exist", |m| m.polygons[0][0] = 6),
         ("repeats a corner", |m| m.polygons[0] = vec![0, 1, 4, 1]),
-        ("no area", |m| {
+        ("almost no area", |m| *m = scaled(m.clone(), 1e-12)),
+        ("almost no area", |m| {
             m.corners[3] = Vec3::ZERO;
             m.corners[4] = m.corners[1];
         }),
@@ -332,12 +349,18 @@ fn invalid_meshes_are_rejected() {
             m.corners.extend(again);
             m.polygons[0] = vec![0, 1, 4, 3, 6, 7, 8, 9];
         }),
+        ("far from the plane", |m| m.centers[0].z = 2.0),
         ("outside its polygon", |m| m.centers[0].x = 1.2),
         ("on its center", |m| {
             m.centers[0].x = 1.0;
             m.centers[1].x = 1.0;
         }),
         ("opposite orientations", |m| m.polygons[1].reverse()),
+        ("folded onto", |m| {
+            m.centers[1] = Vec3::new(0.4, 0.5, 0.0);
+            m.corners[2].x = 0.0;
+            m.corners[5].x = 0.0;
+        }),
         ("more than two cells", |m| {
             m.corners.push(Vec3::new(1.0, 0.0, 1.0));
             m.corners.push(Vec3::new(1.0, 1.0, 1.0));
@@ -413,11 +436,16 @@ fn a_custom_graph_survives_serialization_and_corrupted_ones_are_rejected() {
             ("cell_polygon_vertices", 0, 1_000_000),
             ("cell_polygon_offsets", 1, 1_000_000),
             ("cell_polygon_offsets", 2, 0),
+            ("cell_polygon_offsets", 0, 1),
         ] {
             let mut corrupted = json.clone();
             corrupted[field][index] = value.into();
             assert!(load(corrupted).is_err(), "{field}");
         }
+        let mut corrupted = json.clone();
+        let vertices = corrupted["cell_polygon_vertices"].as_array_mut().unwrap();
+        vertices.push(0.into());
+        assert!(load(corrupted).is_err());
         let mut corrupted = json.clone();
         corrupted["cell_position"][0][0] = 1e30.into();
         assert!(load(corrupted).is_err());
