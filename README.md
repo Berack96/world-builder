@@ -98,12 +98,12 @@ Every topology is selected through `Tessellation`:
 
 ## Latitude
 
-By default a world spans pole to pole, with the poles where the surface has them: `y = ±1` on a sphere, the two `y` borders of a plane or ring, two opposite rows of a torus. `Latitudes` changes how latitude, and with it the climate, is assigned to the cells:
+By default a world spans pole to pole, with the poles where the surface has them: `y = ±1` on a sphere, the two `y` borders of a flat map or ring, two opposite rows of a torus. `Latitudes` changes how latitude, and with it the climate, is assigned to the cells:
 
 | Mode | Surfaces | Effect |
 | --- | --- | --- |
 | `Surface` *(default)* | All | Pole to pole |
-| `Range { south, north }` | Planes, rings | The borders sit at the two given latitudes, for a regional map |
+| `Range { south, north }` | Planes, flat maps that wrap east-west, rings | The borders sit at the two given latitudes, for a regional map |
 | `Constant(latitude)` | All | Every cell has the same latitude: no poles and no climate bands |
 | `PoleAxis(direction)` | Spheres | The north pole is in the given direction; east and north follow it |
 

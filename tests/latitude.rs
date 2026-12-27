@@ -19,7 +19,7 @@ fn spheres() -> [Tessellation; 3] {
     ]
 }
 
-fn bordered() -> [Tessellation; 5] {
+fn bordered() -> [Tessellation; 7] {
     let (max_cells, jitter, aspect_ratio) = (MAX_CELLS, DEFAULT_JITTER, 2.0);
     let (width_ratio, overshoot) = (0.2, 0.1);
     [
@@ -33,6 +33,15 @@ fn bordered() -> [Tessellation; 5] {
             aspect_ratio,
         },
         Tessellation::VoronoiPlane {
+            max_cells,
+            aspect_ratio,
+        },
+        Tessellation::WrapHex {
+            max_cells,
+            aspect_ratio,
+            jitter,
+        },
+        Tessellation::VoronoiWrap {
             max_cells,
             aspect_ratio,
         },
@@ -156,7 +165,7 @@ fn latitude_east_and_north_follow_the_pole_axis() {
 #[test]
 fn the_coarse_climate_uses_the_same_latitudes() {
     let sphere = spheres()[0];
-    let [.., plane, _, ring] = bordered();
+    let [_, _, plane, _, wrap, _, ring] = bordered();
     let range = Latitudes::Range {
         south: 60f32.to_radians(),
         north: 80f32.to_radians(),
@@ -166,6 +175,7 @@ fn the_coarse_climate_uses_the_same_latitudes() {
         (sphere, Latitudes::Constant(1.2)),
         (tori()[1], Latitudes::Constant(1.2)),
         (plane, range),
+        (wrap, range),
         (ring, range),
     ];
     for (tessellation, latitudes) in cases {

@@ -13,11 +13,11 @@ use crate::{WorldgenError, par};
 #[non_exhaustive]
 pub enum Latitudes {
     /// Pole to pole, with the poles where the surface has them: `y = ±1` on a sphere, the two
-    /// `y` borders of a plane or ring, the rows `y = 0` (north) and `y = ±1` (south) of a torus.
+    /// `y` borders of a flat map or ring, the rows `y = 0` (north) and `y = ±1` (south) of a torus.
     #[default]
     Surface,
-    /// Planes and rings only: linear in `y` between the latitudes of the two borders. A pole is
-    /// on the map only if a border is at ±pi/2.
+    /// Flat maps (also those that wrap east-west) and rings only: linear in `y` between the
+    /// latitudes of the two borders. A pole is on the map only if a border is at ±pi/2.
     Range {
         /// Latitude of the lower `y` border, in `[-pi/2, pi/2]`.
         south: f32,
@@ -42,7 +42,7 @@ impl Latitudes {
         let in_range = |latitude: f32| (-FRAC_PI_2..=FRAC_PI_2).contains(&latitude);
         let reason = match self {
             Self::Range { .. } if sphere || is_torus(tessellation) => {
-                "a range needs a plane or a ring"
+                "a range needs a flat map or a ring"
             }
             Self::Range { south, north }
                 if !(in_range(south) && in_range(north) && south < north) =>
