@@ -96,6 +96,41 @@ Every topology is selected through `Tessellation`:
 | <img src="https://raw.githubusercontent.com/Berack96/world-builder/main/docs/images/icons/ring_hex.svg" width="96" alt="Ring of hexagons"> | `RingHex` | Cylinder (ringworld) | Longitudinally periodic hexagonal ring, optional jitter |
 | <img src="https://raw.githubusercontent.com/Berack96/world-builder/main/docs/images/icons/voronoi_ring.svg" width="96" alt="Ring of irregular polygons"> | `VoronoiRing` | Cylinder (ringworld) | Longitudinally periodic Voronoi ring |
 
+## Latitude
+
+By default a world spans pole to pole, with the poles where the surface has them: `y = ±1` on a sphere, the two `y` borders of a flat map or ring, two opposite rows of a torus. `Latitudes` changes how latitude, and with it the climate, is assigned to the cells:
+
+| Mode | Surfaces | Effect |
+| --- | --- | --- |
+| `Surface` *(default)* | All | Pole to pole |
+| `Range { south, north }` | Planes, flat maps that wrap east-west, rings | The borders sit at the two given latitudes, for a regional map |
+| `Constant(latitude)` | All | Every cell has the same latitude: no poles and no climate bands |
+| `PoleAxis(direction)` | Spheres | The north pole is in the given direction; east and north follow it |
+
+Angles are in radians. The pole axis moves the poles over the surface; `ClimateConfig::axial_tilt` is instead the angle of the planet towards its sun, and leaves them in place.
+
+```rust
+use world_builder::{Latitudes, PlanetBuilder, Tessellation};
+
+// A temperate region between 20° and 50° north.
+let world = PlanetBuilder::new(
+    Tessellation::VoronoiPlane {
+        max_cells: 1_000,
+        aspect_ratio: 1.5,
+    },
+    42,
+)
+.with_latitudes(Latitudes::Range {
+    south: 20f32.to_radians(),
+    north: 50f32.to_radians(),
+})
+.build()
+.unwrap();
+
+// `cell_latitude` goes from -1 (south pole) to 1 (north pole).
+assert!(world.graph.cell_latitude().iter().all(|&l| l > 0.2 && l < 0.6));
+```
+
 ## Pipeline & Placement
 
 `PlanetBuilder` produces a `GeneratedWorld` containing each stage's layer:

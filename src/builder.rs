@@ -5,7 +5,8 @@ use serde::{Deserialize, Serialize};
 use crate::progress::Progress;
 use crate::{
     BiomeLayer, BuildEvent, BuildStage, BuildStep, ClimateLayer, ElevationLayer, HydrologyLayer,
-    RegionLayer, TectonicsLayer, Tessellation, WorldGraph, WorldgenConfig, WorldgenError,
+    Latitudes, RegionLayer, TectonicsLayer, Tessellation, WorldGraph, WorldgenConfig,
+    WorldgenError,
 };
 
 /// Complete output of the planet generation.
@@ -34,6 +35,7 @@ pub struct GeneratedWorld {
 pub struct PlanetBuilder {
     seed: u64,
     tessellation: Tessellation,
+    latitudes: Latitudes,
     config: WorldgenConfig,
     lloyd_iterations: Option<u32>,
 }
@@ -44,6 +46,7 @@ impl PlanetBuilder {
         Self {
             seed,
             tessellation,
+            latitudes: Latitudes::default(),
             config: WorldgenConfig::default(),
             lloyd_iterations: None,
         }
@@ -53,6 +56,13 @@ impl PlanetBuilder {
     #[must_use]
     pub fn with_config(mut self, config: WorldgenConfig) -> Self {
         self.config = config;
+        self
+    }
+
+    /// Sets how latitude is assigned to the cells, [`Latitudes::Surface`] by default.
+    #[must_use]
+    pub fn with_latitudes(mut self, latitudes: Latitudes) -> Self {
+        self.latitudes = latitudes;
         self
     }
 
@@ -68,8 +78,8 @@ impl PlanetBuilder {
     /// # Errors
     ///
     /// [`WorldgenError::InvalidParameter`] for out-of-range parameters, checked before the graph
-    /// is built where they do not depend on it, and any error of [`WorldGraph::new`] or of a
-    /// stage.
+    /// is built where they do not depend on it, and any error of [`WorldGraph::new_with_latitudes`]
+    /// or of a stage.
     pub fn build(self) -> Result<GeneratedWorld, WorldgenError> {
         self.build_with_progress(|_| {})
     }
@@ -87,6 +97,7 @@ impl PlanetBuilder {
         let Self {
             seed,
             tessellation,
+            latitudes,
             config,
             lloyd_iterations,
         } = self;
@@ -97,6 +108,7 @@ impl PlanetBuilder {
         config.regions.validate()?;
         let graph = WorldGraph::new_with(
             tessellation,
+            latitudes,
             seed,
             lloyd_iterations,
             &mut Progress::new(&mut on_event, BuildStage::Graph, 2),
