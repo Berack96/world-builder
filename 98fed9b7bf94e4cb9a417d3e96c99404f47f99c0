@@ -1,0 +1,1 @@
+`Tessellation` has two new variants, `WrapHex` and `VoronoiWrap`. Code that matches it without a wildcard arm does not compile: add the two arms, or a `_` arm. Existing worlds do not change.
