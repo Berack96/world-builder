@@ -14,10 +14,11 @@ use crate::{WorldgenError, par};
 pub enum Latitudes {
     /// Pole to pole, with the poles where the surface has them: `y = ±1` on a sphere, the two
     /// `y` borders of a flat map or ring, the rows `y = 0` (north) and `y = ±1` (south) of a torus.
+    /// On a custom mesh, the `y` axis through a planet, the lowest and highest `y` of any other.
     #[default]
     Surface,
-    /// Flat maps (also those that wrap east-west) and rings only: linear in `y` between the
-    /// latitudes of the two borders. A pole is on the map only if a border is at ±pi/2.
+    /// Flat maps (also those that wrap east-west), rings and custom meshes that are not planets
+    /// only: linear in `y` between the latitudes of the two borders. A pole is on the map only if a border is at ±pi/2.
     Range {
         /// Latitude of the lower `y` border, in `[-pi/2, pi/2]`.
         south: f32,
@@ -28,7 +29,7 @@ pub enum Latitudes {
     /// and north stay those of [`Surface`](Self::Surface), except on a torus, where north is
     /// `+Y` everywhere.
     Constant(f32),
-    /// Spheres only: direction of the north pole from the center, of any length but zero.
+    /// Spheres and custom planets only: direction of the north pole from the center, of any length but zero.
     /// Latitude, east and north follow it. It moves the poles over the surface, unlike
     /// [`ClimateConfig::axial_tilt`](crate::ClimateConfig::axial_tilt), which tilts the planet
     /// towards its sun.
@@ -36,14 +37,12 @@ pub enum Latitudes {
 }
 
 impl Latitudes {
-    /// Checks the values, and that `tessellation` has a surface this mode applies to.
-    pub(super) fn validate(self, tessellation: Tessellation) -> Result<(), WorldgenError> {
-        let sphere = is_sphere(tessellation);
+    /// Checks the values, and that this mode applies to the surface: a `sphere`, a `torus` or one
+    /// with borders.
+    pub(super) fn validate(self, sphere: bool, torus: bool) -> Result<(), WorldgenError> {
         let in_range = |latitude: f32| (-FRAC_PI_2..=FRAC_PI_2).contains(&latitude);
         let reason = match self {
-            Self::Range { .. } if sphere || is_torus(tessellation) => {
-                "a range needs a flat map or a ring"
-            }
+            Self::Range { .. } if sphere || torus => "a range needs a flat map or a ring",
             Self::Range { south, north }
                 if !(in_range(south) && in_range(north) && south < north) =>
             {
@@ -92,7 +91,8 @@ impl WorldGraph {
             Latitudes::PoleAxis(axis) => {
                 let axis = axis.as_dvec3().normalize();
                 let cells = par::map(self.cell_position.len(), |i| {
-                    around_pole(self.cell_position[i].as_dvec3().normalize(), axis)
+                    let normal = self.cell_normal[i].as_dvec3().normalize();
+                    around_pole(self.cell_position[i].as_dvec3().normalize(), normal, axis)
                 });
                 for (i, (latitude, east, north)) in cells.into_iter().enumerate() {
                     self.cell_latitude[i] = latitude;
@@ -104,17 +104,18 @@ impl WorldGraph {
     }
 }
 
-/// Latitude, east and north at the point `p` of the unit sphere with its north pole at `axis`.
-fn around_pole(p: DVec3, axis: DVec3) -> (f32, Vec3, Vec3) {
-    let east = axis.cross(p);
-    let latitude = normalized(libm::atan2(axis.dot(p), east.length()));
+/// Latitude of the direction `p` with the north pole at `axis`, and east and north on a surface
+/// with the unit `normal`.
+pub(super) fn around_pole(p: DVec3, normal: DVec3, axis: DVec3) -> (f32, Vec3, Vec3) {
+    let latitude = normalized(libm::atan2(axis.dot(p), axis.cross(p).length()));
+    let east = axis.cross(normal);
     // On the poles every direction is east: any tangent will do.
     let east = if east.length_squared() < 1e-12 {
-        dual::tangent_frame(p).0
+        dual::tangent_frame(normal).0
     } else {
         east.normalize()
     };
-    (latitude, east.as_vec3(), p.cross(east).as_vec3())
+    (latitude, east.as_vec3(), normal.cross(east).as_vec3())
 }
 
 /// Radians to the `[-1, 1]` scale of [`WorldGraph::cell_latitude`].
@@ -122,7 +123,7 @@ fn normalized(radians: f64) -> f32 {
     (radians * core::f64::consts::FRAC_2_PI).clamp(-1.0, 1.0) as f32
 }
 
-fn is_sphere(tessellation: Tessellation) -> bool {
+pub(super) fn is_sphere(tessellation: Tessellation) -> bool {
     matches!(
         tessellation,
         Tessellation::GoldbergSphere { .. }
@@ -131,7 +132,7 @@ fn is_sphere(tessellation: Tessellation) -> bool {
     )
 }
 
-fn is_torus(tessellation: Tessellation) -> bool {
+pub(super) fn is_torus(tessellation: Tessellation) -> bool {
     matches!(
         tessellation,
         Tessellation::TorusHex { .. } | Tessellation::VoronoiTorus { .. }

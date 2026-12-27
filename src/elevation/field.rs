@@ -72,9 +72,8 @@ fn active_margin_ranges(
             Some(pole) => pole.cross(graph.cell_position()[j]).normalize_or_zero(),
             None => {
                 let v = tectonics.plate_velocity()[plate];
-                // The torus flips its basis where north.y = -1: the velocity is in the unflipped one.
                 let (east, north) = (graph.cell_tangent_east()[j], graph.cell_tangent_north()[j]);
-                (east * v.x + north * v.y) * north.y
+                (east * v.x + north * v.y) * graph.plate_frame(CellId(j as u32))
             }
         }
     };

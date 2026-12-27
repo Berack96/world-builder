@@ -20,6 +20,8 @@ pub(crate) enum NoiseDomain {
     Ring,
     /// In 4D on two circles, one per periodic axis of `[-a, a] x [-1, 1]`.
     Torus { a: f64 },
+    /// In 3D at the embedded position, on any surface.
+    Mesh,
     /// In 3D on a circle for the periodic `x` axis of `[-a, a] x [-1, 1]` and a line for `y`.
     Wrap { a: f64 },
 }
@@ -42,6 +44,7 @@ impl NoiseDomain {
             | Tessellation::VoronoiWrap { aspect_ratio, .. } => Self::Wrap {
                 a: f64::from(aspect_ratio),
             },
+            Tessellation::Mesh => Self::Mesh,
         }
     }
 
@@ -51,7 +54,7 @@ impl NoiseDomain {
         N: NoiseFn<f64, 3> + NoiseFn<f64, 4>,
     {
         match *self {
-            Self::Sphere | Self::Plane | Self::Ring => {
+            Self::Sphere | Self::Plane | Self::Ring | Self::Mesh => {
                 noise.get((position.as_dvec3() * frequency).to_array())
             }
             Self::Torus { a } => {
@@ -78,7 +81,8 @@ impl NoiseDomain {
 
     /// `noise` at every cell scaled by `frequency`, where `highest` is the highest frequency
     /// the noise holds: interpolated from a lattice of nodes when it has fewer than half as many
-    /// nodes as there are cells, sampled at each cell otherwise. Rings are always sampled.
+    /// nodes as there are cells, sampled at each cell otherwise. Rings and custom
+    /// meshes are always sampled.
     pub fn field<N>(&self, graph: &WorldGraph, noise: &N, frequency: f64, highest: f64) -> Vec<f32>
     where
         N: NoiseFn<f64, 3> + NoiseFn<f64, 4> + Sync,
@@ -174,7 +178,7 @@ impl NoiseDomain {
                     bilinear(&nodes, stride, u, v, mu, mv, [true, wrap_v])
                 })
             }
-            Self::Ring => direct(),
+            Self::Ring | Self::Mesh => direct(),
         }
     }
 }

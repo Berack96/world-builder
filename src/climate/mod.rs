@@ -18,7 +18,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::progress::{BuildStep, ClimateStep, Progress};
 use crate::tectonics::MAX_PARAMETER;
-use crate::{CellId, ElevationLayer, HydrologyLayer, WorldGraph, WorldgenError, par, seed};
+use crate::{
+    CellId, ElevationLayer, HydrologyLayer, Tessellation, WorldGraph, WorldgenError, par, seed,
+};
 use coarse::{Coarse, Weights};
 
 /// Bound of the updates of [`Transport::advect`], in total, as a multiple of the cell count.
@@ -77,7 +79,8 @@ pub struct ClimateConfig {
     /// as many solves them on a graph of the same tessellation with this many cells and
     /// interpolates them back, with the lapse rate, the orographic rain and the evaporation
     /// of its own relief. Faster on large graphs, less detailed. 0 or at least half the cells
-    /// of the graph solves them on the graph itself; otherwise at least 1000.
+    /// of the graph solves them on the graph itself; otherwise at least 1000. Custom meshes have
+    /// no coarser version and are always solved on themselves.
     pub solver_cells: u32,
 }
 
@@ -554,7 +557,9 @@ pub(crate) enum Solver {
 /// Whether the climate of `graph` is solved on a coarser graph.
 fn coarse_solver(graph: &WorldGraph, config: &ClimateConfig) -> bool {
     // Closer to the cell count, a second graph costs more than it saves.
-    config.solver_cells != 0 && u64::from(graph.cell_count()) >= 2 * u64::from(config.solver_cells)
+    config.solver_cells != 0
+        && graph.tessellation() != Tessellation::Mesh
+        && u64::from(graph.cell_count()) >= 2 * u64::from(config.solver_cells)
 }
 
 /// Annual mean insolation of each cell, relative to the planet's mean.
@@ -779,7 +784,7 @@ fn upwind_order(graph: &WorldGraph, flux: &[f32]) -> Vec<usize> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{DEFAULT_JITTER, Tessellation};
+    use crate::DEFAULT_JITTER;
 
     #[test]
     fn active_sweeps_match_plain_gauss_seidel() {

@@ -6,6 +6,7 @@ mod flat;
 mod goldberg;
 mod icosphere;
 mod latitude;
+mod mesh;
 mod quad;
 mod voronoi;
 
@@ -20,6 +21,7 @@ use crate::progress::{BuildStep, GraphStep, Progress};
 use crate::{WorldgenError, par};
 
 pub use latitude::Latitudes;
+pub use mesh::CellMesh;
 
 /// Dense identifier of a cell (node of the dual graph).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -34,6 +36,7 @@ pub const DEFAULT_JITTER: f32 = 0.1;
 
 /// Geometrically valid topological presets (regular, jittered and free Voronoi).
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub enum Tessellation {
     /// Goldberg polyhedron on a sphere: hexagons + 12 pentagons.
     /// `jitter` in [0.0, 0.5) perturbs the generators before the dual extraction.
@@ -132,6 +135,9 @@ pub enum Tessellation {
         /// Width over height of the domain.
         aspect_ratio: f32,
     },
+    /// Custom cells: the tessellation of the graphs of [`WorldGraph::from_mesh`], which
+    /// [`WorldGraph::new`] cannot build.
+    Mesh,
 }
 
 impl Tessellation {
@@ -150,6 +156,7 @@ impl Tessellation {
             | Self::VoronoiRing { max_cells, .. }
             | Self::WrapHex { max_cells, .. }
             | Self::VoronoiWrap { max_cells, .. } => *max_cells = cells,
+            Self::Mesh => {}
         }
     }
 }
@@ -235,7 +242,13 @@ impl TryFrom<WorldGraphData> for WorldGraph {
     type Error = WorldgenError;
 
     fn try_from(data: WorldGraphData) -> Result<Self, Self::Error> {
-        data.latitudes.validate(data.tessellation)?;
+        if data.tessellation == Tessellation::Mesh {
+            return Self::from_mesh_data(data);
+        }
+        data.latitudes.validate(
+            latitude::is_sphere(data.tessellation),
+            latitude::is_torus(data.tessellation),
+        )?;
         let graph = Self {
             tessellation: data.tessellation,
             latitudes: data.latitudes,
@@ -310,7 +323,10 @@ impl WorldGraph {
         lloyd_iterations: Option<u32>,
         progress: &mut Progress,
     ) -> Result<Self, WorldgenError> {
-        latitudes.validate(tessellation)?;
+        latitudes.validate(
+            latitude::is_sphere(tessellation),
+            latitude::is_torus(tessellation),
+        )?;
         let mut graph = Self::tessellate(tessellation, seed, lloyd_iterations, progress)?;
         graph.assign_latitudes(latitudes);
         Ok(graph)
@@ -528,6 +544,12 @@ impl WorldGraph {
                 let half = DVec2::new(a, 1.0);
                 let mesh = voronoi_flat(max_cells, half, DVec2::new(2.0 * a, 0.0))?;
                 return Self::from_flat(progress, tessellation, mesh, flat::Surface::Plane);
+            }
+            Tessellation::Mesh => {
+                return Err(WorldgenError::InvalidParameter {
+                    name: "tessellation",
+                    reason: "a custom mesh is built with from_mesh",
+                });
             }
         };
         check_jitter(jitter)?;
@@ -910,7 +932,16 @@ impl WorldGraph {
         Ok(())
     }
 
-    /// The tessellation the graph was built from.
+    /// Sign of the basis of `cell` in the frame of planar plate velocities: the torus flips its
+    /// basis where `north.y = -1`, while a plate keeps one velocity.
+    pub(crate) fn plate_frame(&self, cell: CellId) -> f32 {
+        match self.tessellation {
+            Tessellation::Mesh => 1.0,
+            _ => self.cell_tangent_north[cell.0 as usize].y,
+        }
+    }
+
+    /// The tessellation the graph was built from, [`Tessellation::Mesh`] for a custom mesh.
     pub fn tessellation(&self) -> Tessellation {
         self.tessellation
     }
@@ -939,7 +970,8 @@ impl WorldGraph {
             .map(|edge| (edge.key, CellId(edge.to.id() as u32)))
     }
 
-    /// Geodesic/metric distance between the generators of i and j (d_ij > 0).
+    /// Geodesic/metric distance between the generators of i and j (d_ij > 0); on a custom mesh,
+    /// the length of the straight line between them.
     pub fn edge_distance(&self) -> &[f32] {
         &self.edge_distance
     }
@@ -960,7 +992,8 @@ impl WorldGraph {
     }
 
     /// Unit surface normal of each cell, `east x north`: outward on the sphere, `+Z` on the
-    /// flat maps and torus, towards the axis on the ring.
+    /// flat maps and torus, towards the axis on the ring, and on a custom mesh towards the side its
+    /// polygon is counterclockwise from.
     pub fn cell_normal(&self) -> &[Vec3] {
         &self.cell_normal
     }
