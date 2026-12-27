@@ -329,43 +329,67 @@ fn the_pipeline_runs_on_flat_topologies() {
 }
 
 #[test]
-fn torus_fields_are_seamless() {
-    let a = 1.5;
-    let tessellation = Tessellation::TorusHex {
-        max_cells: 20000,
-        aspect_ratio: a,
-        jitter: DEFAULT_JITTER,
-    };
-    let graph = WorldGraph::new(tessellation, 3, None).unwrap();
-    let tectonics = TectonicsLayer::generate(&graph, &TectonicsConfig::default(), 3).unwrap();
-    let elevation =
-        ElevationLayer::generate(&graph, &tectonics, &ElevationConfig::default(), 3).unwrap();
-    let climate = ClimateLayer::generate(&graph, &elevation, &ClimateConfig::default(), 3).unwrap();
-    let position = graph.cell_position();
-    let crosses_seam = |i: usize, j: usize| {
-        (position[i].x - position[j].x).abs() > a || (position[i].y - position[j].y).abs() > 1.0
-    };
-    let fields = [
-        ("continentality", tectonics.cell_continentality()),
-        ("uplift", tectonics.cell_uplift()),
-        ("elevation", elevation.cell_elevation()),
-        ("temperature", climate.cell_temperature()),
+fn periodic_fields_are_seamless() {
+    let (max_cells, a, jitter) = (20000, 1.5, DEFAULT_JITTER);
+    // The coarse solver only runs on graphs of at least twice its cells.
+    let coarse = with(|c: &mut ClimateConfig| c.solver_cells = 5000);
+    let cases = [
+        (
+            Tessellation::TorusHex {
+                max_cells,
+                aspect_ratio: a,
+                jitter,
+            },
+            ClimateConfig::default(),
+        ),
+        (
+            Tessellation::WrapHex {
+                max_cells,
+                aspect_ratio: a,
+                jitter,
+            },
+            ClimateConfig::default(),
+        ),
+        (
+            Tessellation::VoronoiWrap {
+                max_cells,
+                aspect_ratio: a,
+            },
+            coarse,
+        ),
     ];
-    for (name, field) in fields {
-        // Mean and largest jump between neighbors, across the seams and elsewhere.
-        let mut jumps = [(0.0f32, 0usize, 0.0f32); 2];
-        for i in 0..graph.cell_count() as usize {
-            for (_, j) in graph.neighbors(CellId(i as u32)) {
-                let jump = (field[i] - field[j.0 as usize]).abs();
-                let entry = &mut jumps[usize::from(crosses_seam(i, j.0 as usize))];
-                *entry = (entry.0 + jump, entry.1 + 1, entry.2.max(jump));
+    for (tessellation, config) in cases {
+        let graph = WorldGraph::new(tessellation, 3, None).unwrap();
+        let tectonics = TectonicsLayer::generate(&graph, &TectonicsConfig::default(), 3).unwrap();
+        let elevation =
+            ElevationLayer::generate(&graph, &tectonics, &ElevationConfig::default(), 3).unwrap();
+        let climate = ClimateLayer::generate(&graph, &elevation, &config, 3).unwrap();
+        let position = graph.cell_position();
+        let crosses_seam = |i: usize, j: usize| {
+            (position[i].x - position[j].x).abs() > a || (position[i].y - position[j].y).abs() > 1.0
+        };
+        let fields = [
+            ("continentality", tectonics.cell_continentality()),
+            ("uplift", tectonics.cell_uplift()),
+            ("elevation", elevation.cell_elevation()),
+            ("temperature", climate.cell_temperature()),
+        ];
+        for (name, field) in fields {
+            // Mean and largest jump between neighbors, across the seams and elsewhere.
+            let mut jumps = [(0.0f32, 0usize, 0.0f32); 2];
+            for i in 0..graph.cell_count() as usize {
+                for (_, j) in graph.neighbors(CellId(i as u32)) {
+                    let jump = (field[i] - field[j.0 as usize]).abs();
+                    let entry = &mut jumps[usize::from(crosses_seam(i, j.0 as usize))];
+                    *entry = (entry.0 + jump, entry.1 + 1, entry.2.max(jump));
+                }
             }
+            let [(sum, count, max), (seam_sum, seam_count, seam_max)] = jumps;
+            assert!(seam_count > 0);
+            let (mean, seam_mean) = (sum / count as f32, seam_sum / seam_count as f32);
+            assert!(seam_mean < 2.0 * mean, "{name}: {seam_mean} vs {mean}");
+            assert!(seam_max <= max, "{name}: {seam_max} vs {max}");
         }
-        let [(sum, count, max), (seam_sum, seam_count, seam_max)] = jumps;
-        assert!(seam_count > 0);
-        let (mean, seam_mean) = (sum / count as f32, seam_sum / seam_count as f32);
-        assert!(seam_mean < 2.0 * mean, "{name}: {seam_mean} vs {mean}");
-        assert!(seam_max <= max, "{name}: {seam_max} vs {max}");
     }
 }
 

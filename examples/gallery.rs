@@ -89,7 +89,7 @@ fn main() -> Result<(), Box<dyn Error>> {
 }
 
 /// Every tessellation, with the name of its images.
-fn tessellations(max_cells: usize, jitter: f32) -> [(&'static str, Tessellation); 10] {
+fn tessellations(max_cells: usize, jitter: f32) -> [(&'static str, Tessellation); 12] {
     let (width_ratio, overshoot) = (0.1, 0.1);
     [
         (
@@ -152,6 +152,21 @@ fn tessellations(max_cells: usize, jitter: f32) -> [(&'static str, Tessellation)
                 overshoot,
             },
         ),
+        (
+            "wrap_hex",
+            Tessellation::WrapHex {
+                max_cells,
+                aspect_ratio: 1.5,
+                jitter,
+            },
+        ),
+        (
+            "voronoi_wrap",
+            Tessellation::VoronoiWrap {
+                max_cells,
+                aspect_ratio: 1.5,
+            },
+        ),
     ]
 }
 
@@ -170,7 +185,9 @@ fn topologies(out: &Path) -> Result<(), Box<dyn Error>> {
             }
             Tessellation::PlanarHex { aspect_ratio, .. }
             | Tessellation::PlanarSquare { aspect_ratio, .. }
-            | Tessellation::VoronoiPlane { aspect_ratio, .. } => {
+            | Tessellation::VoronoiPlane { aspect_ratio, .. }
+            | Tessellation::WrapHex { aspect_ratio, .. }
+            | Tessellation::VoronoiWrap { aspect_ratio, .. } => {
                 plane(graph, &colors, 480, aspect_ratio)
             }
             Tessellation::TorusHex { aspect_ratio, .. }
@@ -212,7 +229,7 @@ fn icons(out: &Path) -> Result<(), Box<dyn Error>> {
 }
 
 /// Orthographic view of the cells of `graph` from above, or face on for a plane, with the outer
-/// face of a ring in grey.
+/// face of a ring in grey and a map that wraps repeated paler on its sides.
 fn icon(graph: &WorldGraph) -> String {
     const WIDTH: f32 = 120.0;
     const HEIGHT: f32 = 90.0;
@@ -229,13 +246,20 @@ fn icon(graph: &WorldGraph) -> String {
         }
         Tessellation::PlanarHex { .. }
         | Tessellation::PlanarSquare { .. }
-        | Tessellation::VoronoiPlane { .. } => Vec3::X * p.x + up * p.y,
+        | Tessellation::VoronoiPlane { .. }
+        | Tessellation::WrapHex { .. }
+        | Tessellation::VoronoiWrap { .. } => Vec3::X * p.x + up * p.y,
         _ => p,
     };
     let is_ring = matches!(
         tessellation,
         Tessellation::RingHex { .. } | Tessellation::VoronoiRing { .. }
     );
+    let period = match tessellation {
+        Tessellation::WrapHex { aspect_ratio, .. }
+        | Tessellation::VoronoiWrap { aspect_ratio, .. } => 2.0 * aspect_ratio,
+        _ => 0.0,
+    };
     let corners: Vec<Vec3> = graph.dual_vertices().iter().map(|&p| place(p)).collect();
     let (min, max) = corners
         .iter()
@@ -243,17 +267,34 @@ fn icon(graph: &WorldGraph) -> String {
             let p = Vec3::new(p.dot(Vec3::X), -p.dot(up), 0.0);
             (min.min(p), max.max(p))
         });
-    let scale = ((WIDTH - 2.0) / (max.x - min.x)).min((HEIGHT - 2.0) / (max.y - min.y));
+    // Leaves an eighth of the map on each side for its repetitions.
+    let scale =
+        ((WIDTH - 2.0) / (max.x - min.x + period / 4.0)).min((HEIGHT - 2.0) / (max.y - min.y));
     let middle = (min + max) / 2.0;
 
     let mut cells = Vec::new();
-    for i in 0..graph.cell_count() {
+    let copies: &[f32] = if period > 0.0 {
+        &[0.0, -1.0, 1.0]
+    } else {
+        &[0.0]
+    };
+    for (i, &copy) in (0..graph.cell_count()).flat_map(|i| copies.iter().map(move |c| (i, c))) {
+        let x = graph.cell_position()[i as usize].x;
         let polygon: Vec<Vec3> = graph
             .cell_polygon(CellId(i))
             .iter()
-            .map(|&k| corners[k as usize])
+            .map(|&k| {
+                let mut p = corners[k as usize];
+                if period > 0.0 {
+                    p.x += period * (copy - ((p.x - x) / period).round());
+                }
+                p
+            })
             .collect();
         let center = polygon.iter().sum::<Vec3>() / polygon.len() as f32;
+        if copy != 0.0 && center.x.abs() > 0.7 * period {
+            continue;
+        }
         let normal: Vec3 = (0..polygon.len())
             .map(|k| (polygon[k] - center).cross(polygon[(k + 1) % polygon.len()] - center))
             .sum();
@@ -266,7 +307,8 @@ fn icon(graph: &WorldGraph) -> String {
         } else {
             [110.0, 118.0, 132.0]
         };
-        let [r, g, b] = color.map(|c| c as u8);
+        let pale = if copy == 0.0 { 0.0 } else { 0.6 };
+        let [r, g, b] = color.map(|c| (c + (255.0 - c) * pale) as u8);
         let points: Vec<String> = polygon
             .iter()
             .map(|p| {
@@ -421,21 +463,9 @@ fn grid(images: &[Image], cols: usize, gap: usize) -> Image {
     }
 }
 
-/// Squared distance of `cell` from `target`, across the periodic sides of a torus.
-fn distance_squared(graph: &WorldGraph, cell: u32, target: Vec3) -> f32 {
-    let mut offset = graph.cell_position()[cell as usize] - target;
-    if let Tessellation::TorusHex { aspect_ratio, .. }
-    | Tessellation::VoronoiTorus { aspect_ratio, .. } = graph.tessellation()
-    {
-        let period = Vec3::new(2.0 * aspect_ratio, 2.0, 1.0);
-        offset -= period * (offset / period).round();
-    }
-    offset.length_squared()
-}
-
 /// Moves `cell` to the cell nearest to `target`, walking the graph.
 fn walk(graph: &WorldGraph, cell: &mut u32, target: Vec3) {
-    let distance = |i: u32| distance_squared(graph, i, target);
+    let distance = |i: u32| debug_export::distance_squared(graph, i, target);
     loop {
         let next = graph
             .neighbors(CellId(*cell))

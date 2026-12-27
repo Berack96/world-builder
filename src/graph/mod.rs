@@ -111,6 +111,23 @@ pub enum Tessellation {
         /// `±(1 + overshoot)`, since free cells are never squashed.
         overshoot: f32,
     },
+    /// Flat hexagonal map on the plane `z = 0`, periodic on `x` (east-west) with open borders at
+    /// the poles.
+    WrapHex {
+        /// Upper bound on the number of cells.
+        max_cells: usize,
+        /// Width over height of the domain.
+        aspect_ratio: f32,
+        /// Perturbation of the generators, as a fraction of the mean cell distance.
+        jitter: f32,
+    },
+    /// Flat map like `WrapHex`, tessellated with stratified sampling periodic on `x` + Voronoi.
+    VoronoiWrap {
+        /// Approximate number of cells.
+        max_cells: usize,
+        /// Width over height of the domain.
+        aspect_ratio: f32,
+    },
 }
 
 impl Tessellation {
@@ -126,7 +143,9 @@ impl Tessellation {
             | Self::VoronoiSphere { max_cells }
             | Self::VoronoiPlane { max_cells, .. }
             | Self::VoronoiTorus { max_cells, .. }
-            | Self::VoronoiRing { max_cells, .. } => *max_cells = cells,
+            | Self::VoronoiRing { max_cells, .. }
+            | Self::WrapHex { max_cells, .. }
+            | Self::VoronoiWrap { max_cells, .. } => *max_cells = cells,
         }
     }
 }
@@ -413,6 +432,28 @@ impl WorldGraph {
                     mesh,
                     flat::Surface::Ring { y_max },
                 );
+            }
+            Tessellation::WrapHex {
+                max_cells,
+                aspect_ratio,
+                jitter,
+            } => {
+                let a = check_ratio("aspect_ratio", aspect_ratio)?;
+                let jitter = check_jitter(jitter)?;
+                let (columns, rows) = flat::grid_size(max_cells, a * sqrt_3 / 2.0, 1, (3, 2))?;
+                let step = DVec2::new(2.0 * a / columns as f64, 2.0 / (rows - 1) as f64);
+                let period = DVec2::new(2.0 * a, 0.0);
+                let mesh = flat::hex(columns, rows, step, period, jitter, seed, lloyd(jitter))?;
+                return Self::from_flat(progress, tessellation, mesh, flat::Surface::Plane);
+            }
+            Tessellation::VoronoiWrap {
+                max_cells,
+                aspect_ratio,
+            } => {
+                let a = check_ratio("aspect_ratio", aspect_ratio)?;
+                let half = DVec2::new(a, 1.0);
+                let mesh = voronoi_flat(max_cells, half, DVec2::new(2.0 * a, 0.0))?;
+                return Self::from_flat(progress, tessellation, mesh, flat::Surface::Plane);
             }
         };
         check_jitter(jitter)?;
@@ -838,7 +879,7 @@ impl WorldGraph {
     }
 
     /// Unit surface normal of each cell, `east x north`: outward on the sphere, `+Z` on the
-    /// plane and torus, towards the axis on the ring.
+    /// flat maps and torus, towards the axis on the ring.
     pub fn cell_normal(&self) -> &[Vec3] {
         &self.cell_normal
     }
@@ -868,8 +909,8 @@ impl WorldGraph {
         &self.cell_is_boundary
     }
 
-    /// Corners of the cell polygons. On the torus they are wrapped into the domain, so a
-    /// polygon across a seam needs its corners unwrapped around its cell position.
+    /// Corners of the cell polygons. On the torus and on flat maps that wrap they are wrapped
+    /// into the domain, so a polygon across a seam needs its corners unwrapped around its cell position.
     pub fn dual_vertices(&self) -> &[Vec3] {
         &self.dual_vertices
     }

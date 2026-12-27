@@ -20,6 +20,8 @@ pub(crate) enum NoiseDomain {
     Ring,
     /// In 4D on two circles, one per periodic axis of `[-a, a] x [-1, 1]`.
     Torus { a: f64 },
+    /// In 3D on a circle for the periodic `x` axis of `[-a, a] x [-1, 1]` and a line for `y`.
+    Wrap { a: f64 },
 }
 
 impl NoiseDomain {
@@ -36,6 +38,10 @@ impl NoiseDomain {
             | Tessellation::PlanarSquare { .. }
             | Tessellation::VoronoiPlane { .. } => Self::Plane,
             Tessellation::RingHex { .. } | Tessellation::VoronoiRing { .. } => Self::Ring,
+            Tessellation::WrapHex { aspect_ratio, .. }
+            | Tessellation::VoronoiWrap { aspect_ratio, .. } => Self::Wrap {
+                a: f64::from(aspect_ratio),
+            },
         }
     }
 
@@ -56,6 +62,15 @@ impl NoiseDomain {
                     r * libm::sin(u),
                     frequency / PI * libm::cos(v),
                     frequency / PI * libm::sin(v),
+                ])
+            }
+            Self::Wrap { a } => {
+                let u = PI * f64::from(position.x) / a;
+                let r = a / PI * frequency;
+                noise.get([
+                    r * libm::cos(u),
+                    r * libm::sin(u),
+                    frequency * f64::from(position.y),
                 ])
             }
         }
@@ -104,7 +119,7 @@ impl NoiseDomain {
                     let u = (atan_unit(s) + FRAC_PI_4) / step;
                     let v = (atan_unit(t) + FRAC_PI_4) / step;
                     let grid = &nodes[face * side * side..(face + 1) * side * side];
-                    bilinear(grid, side, u, v, m, m, false)
+                    bilinear(grid, side, u, v, m, m, [false, false])
                 })
             }
             Self::Plane => {
@@ -130,20 +145,22 @@ impl NoiseDomain {
                 par::map(n, |c| {
                     let p = positions[c].as_dvec3();
                     let (u, v) = ((p.x - min.x) / du, (p.y - min.y) / dv);
-                    bilinear(&nodes, mv + 1, u, v, mu, mv, false)
+                    bilinear(&nodes, mv + 1, u, v, mu, mv, [false, false])
                 })
             }
-            Self::Torus { a } => {
+            Self::Torus { a } | Self::Wrap { a } => {
+                let wrap_v = matches!(self, Self::Torus { .. });
                 let (mu, mv) = (
                     ((2.0 * a / spacing).ceil() as usize).max(1),
                     ((2.0 / spacing).ceil() as usize).max(1),
                 );
-                if 2 * mu * mv > n {
+                let stride = mv + usize::from(!wrap_v);
+                if 2 * mu * stride > n {
                     return direct();
                 }
                 let (du, dv) = (2.0 * a / mu as f64, 2.0 / mv as f64);
-                let nodes = par::map(mu * mv, |id| {
-                    let (i, j) = (id / mv, id % mv);
+                let nodes = par::map(mu * stride, |id| {
+                    let (i, j) = (id / stride, id % stride);
                     let q = Vec3::new(
                         (-a + du * i as f64) as f32,
                         (-1.0 + dv * j as f64) as f32,
@@ -154,7 +171,7 @@ impl NoiseDomain {
                 par::map(n, |c| {
                     let p = positions[c].as_dvec3();
                     let (u, v) = ((p.x + a) / du, (p.y + 1.0) / dv);
-                    bilinear(&nodes, mv, u, v, mu, mv, true)
+                    bilinear(&nodes, stride, u, v, mu, mv, [true, wrap_v])
                 })
             }
             Self::Ring => direct(),
@@ -186,18 +203,23 @@ fn cube_point(face: usize, s: f64, t: f64) -> DVec3 {
 }
 
 /// Bilinear interpolation at `(u, v)` of a grid of `mu x mv` steps stored by rows of `stride`
-/// nodes; periodic grids hold `mu x mv` nodes and wrap, the others `(mu + 1) x (mv + 1)`.
-fn bilinear(nodes: &[f32], stride: usize, u: f64, v: f64, mu: usize, mv: usize, wrap: bool) -> f32 {
+/// nodes; an axis holds one node per step and wraps where `wrap` is set, one more otherwise.
+fn bilinear(
+    nodes: &[f32],
+    stride: usize,
+    u: f64,
+    v: f64,
+    mu: usize,
+    mv: usize,
+    wrap: [bool; 2],
+) -> f32 {
     let (i, j) = (
         (u.floor() as isize).clamp(0, mu as isize - 1) as usize,
         (v.floor() as isize).clamp(0, mv as isize - 1) as usize,
     );
     let (fu, fv) = ((u - i as f64) as f32, (v - j as f64) as f32);
-    let (i1, j1) = if wrap {
-        ((i + 1) % mu, (j + 1) % mv)
-    } else {
-        (i + 1, j + 1)
-    };
+    let i1 = if wrap[0] { (i + 1) % mu } else { i + 1 };
+    let j1 = if wrap[1] { (j + 1) % mv } else { j + 1 };
     let at = |i: usize, j: usize| nodes[i * stride + j];
     let low = at(i, j) + fv * (at(i, j1) - at(i, j));
     let high = at(i1, j) + fv * (at(i1, j1) - at(i1, j));
@@ -223,6 +245,10 @@ mod tests {
                 aspect_ratio: 2.0,
             },
             Tessellation::VoronoiPlane {
+                max_cells: 20_000,
+                aspect_ratio: 2.0,
+            },
+            Tessellation::VoronoiWrap {
                 max_cells: 20_000,
                 aspect_ratio: 2.0,
             },

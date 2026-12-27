@@ -13,7 +13,7 @@ A pure, deterministic Rust library for procedural planet and world generation on
 
 ## Features
 
-- **Ten topologies, one pipeline**: spheres (`GoldbergSphere`, `QuadSphere`, `VoronoiSphere`), finite planes (`PlanarHex`, `PlanarSquare`, `VoronoiPlane`), tori (`TorusHex`, `VoronoiTorus`), and cylindrical rings (`RingHex`, `VoronoiRing`).
+- **Twelve topologies, one pipeline**: spheres (`GoldbergSphere`, `QuadSphere`, `VoronoiSphere`), finite planes (`PlanarHex`, `PlanarSquare`, `VoronoiPlane`), flat maps that wrap east-west (`WrapHex`, `VoronoiWrap`), tori (`TorusHex`, `VoronoiTorus`), and cylindrical rings (`RingHex`, `VoronoiRing`).
 - **Bit-for-bit determinism**: identical output across platforms, with or without multithreading (`parallel` feature), using `libm` math, deterministic ordering, and golden-hash CI verification (including WASM).
 - **Full geophysical pipeline**: metric graph construction, plate tectonics, elevation and erosion, winds, ocean currents, temperature and precipitation, Priority-Flood hydrology (lakes and rivers), biomes, and geographic region segmentation.
 - **Data-oriented & serializable**: Structure-of-Arrays (SoA) layers over a Compressed Sparse Row (CSR) adjacency graph, with full `serde` support for configurations and generated worlds.
@@ -89,6 +89,8 @@ Every topology is selected through `Tessellation`:
 | <img src="https://raw.githubusercontent.com/Berack96/world-builder/main/docs/images/icons/planar_hex.svg" width="96" alt="Rectangle of hexagons"> | `PlanarHex` | Finite plane | Open-border hexagonal grid, optional jitter |
 | <img src="https://raw.githubusercontent.com/Berack96/world-builder/main/docs/images/icons/planar_square.svg" width="96" alt="Rectangle of squares"> | `PlanarSquare` | Finite plane | 4-connected open-border square grid |
 | <img src="https://raw.githubusercontent.com/Berack96/world-builder/main/docs/images/icons/voronoi_plane.svg" width="96" alt="Rectangle of irregular polygons"> | `VoronoiPlane` | Finite plane | Stratified planar Voronoi |
+| <img src="https://raw.githubusercontent.com/Berack96/world-builder/main/docs/images/icons/wrap_hex.svg" width="96" alt="Rectangle of hexagons repeated on its sides"> | `WrapHex` | Flat map, wraps east-west | Hexagonal grid periodic on `x`, open at the poles, optional jitter |
+| <img src="https://raw.githubusercontent.com/Berack96/world-builder/main/docs/images/icons/voronoi_wrap.svg" width="96" alt="Rectangle of irregular polygons repeated on its sides"> | `VoronoiWrap` | Flat map, wraps east-west | Stratified Voronoi periodic on `x`, open at the poles |
 | <img src="https://raw.githubusercontent.com/Berack96/world-builder/main/docs/images/icons/torus_hex.svg" width="96" alt="Doughnut of hexagons"> | `TorusHex` | Torus | Bi-periodic hexagonal grid, optional jitter |
 | <img src="https://raw.githubusercontent.com/Berack96/world-builder/main/docs/images/icons/voronoi_torus.svg" width="96" alt="Doughnut of irregular polygons"> | `VoronoiTorus` | Torus | Bi-periodic stratified Voronoi |
 | <img src="https://raw.githubusercontent.com/Berack96/world-builder/main/docs/images/icons/ring_hex.svg" width="96" alt="Ring of hexagons"> | `RingHex` | Cylinder (ringworld) | Longitudinally periodic hexagonal ring, optional jitter |

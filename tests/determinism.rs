@@ -114,8 +114,17 @@ fn every_topology_matches_its_golden_hashes() {
             width_ratio,
             overshoot,
         },
+        Tessellation::WrapHex {
+            max_cells,
+            aspect_ratio,
+            jitter,
+        },
+        Tessellation::VoronoiWrap {
+            max_cells,
+            aspect_ratio,
+        },
     ];
-    let golden: [[u64; 8]; 10] = [
+    let golden: [[u64; 8]; 12] = [
         [
             0x45bb96f0788c7aa9,
             0xf660aee6c0871c4c,
@@ -216,6 +225,26 @@ fn every_topology_matches_its_golden_hashes() {
             0xc3683be47fea6677,
             0x7ffaae99474374de,
         ],
+        [
+            0x33bffba6cd8e095e,
+            0xda2d9f636f97515e,
+            0x47d18a29ebdcc933,
+            0x241f865b481c86ad,
+            0x6d1930d9dab2e15d,
+            0x670954ee20cc1136,
+            0xcaafc5234efb9493,
+            0x42ed8687464d6ec0,
+        ],
+        [
+            0x1876c40cd4261479,
+            0xc8e815c12f16826e,
+            0xb6a81910298acd15,
+            0x06fdc33fd1403923,
+            0x43d7fc40416767ab,
+            0xa71ac34cfd6f56de,
+            0xe1ff9db2397a11be,
+            0x6d7a48896d4cd3b4,
+        ],
     ];
     for (tessellation, golden) in cases.into_iter().zip(golden) {
         let actual = hashes(tessellation);
@@ -250,8 +279,12 @@ fn coarse_solvers_match_their_golden_hashes() {
             max_cells,
             aspect_ratio,
         },
+        Tessellation::VoronoiWrap {
+            max_cells,
+            aspect_ratio,
+        },
     ];
-    let golden: [[u64; 8]; 3] = [
+    let golden: [[u64; 8]; 4] = [
         [
             0x45bb96f0788c7aa9,
             0x71d7af3a0eabc6a9,
@@ -281,6 +314,16 @@ fn coarse_solvers_match_their_golden_hashes() {
             0x347588bd4d0a5791,
             0xd60c4cc52dfb0dd9,
             0xd20ae15e72c90c13,
+        ],
+        [
+            0x1876c40cd4261479,
+            0xedc8817704fc51de,
+            0xa6bef04ef4fbc494,
+            0x1dd06cd32ddb1477,
+            0xa31bfb1203a3205a,
+            0xcd0c2f5f6c24a4dc,
+            0xfb529f78878fe017,
+            0xee925c6a3dd88d20,
         ],
     ];
     for (tessellation, golden) in cases.into_iter().zip(golden) {
