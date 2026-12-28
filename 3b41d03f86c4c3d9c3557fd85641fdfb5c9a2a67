@@ -1,0 +1,1 @@
+- `Tessellation` has a new variant, `Mesh`, and is now `#[non_exhaustive]`: a `match` that lists every variant no longer compiles. Add a `_` arm. `WorldGraph::tessellation()` has to return something for a custom graph, and any existing variant would make its callers treat the mesh as a surface it is not. With `#[non_exhaustive]`, later variants do not break anything.
