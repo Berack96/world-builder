@@ -77,8 +77,7 @@ pub(super) fn classify(
         Motion::Planar(_) => {
             let i = c.0 as usize;
             let d = graph.edge_direction()[e.id()] * (-0.5 * graph.edge_distance()[e.id()]);
-            // The torus flips its basis where north.y = -1: undo it, so a plate keeps one velocity.
-            let frame = graph.cell_tangent_north()[i].y;
+            let frame = graph.plate_frame(c);
             DVec3::new(
                 f64::from(d.dot(graph.cell_tangent_east()[i]) * frame),
                 f64::from(d.dot(graph.cell_tangent_north()[i]) * frame),

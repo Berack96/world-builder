@@ -11,7 +11,7 @@ pub enum WorldgenError {
         /// The range or condition it violates.
         reason: &'static str,
     },
-    /// The generated mesh breaks a geometric invariant, e.g. a non-positive area or side.
+    /// The mesh breaks a geometric invariant, e.g. a non-positive area or side.
     DegenerateMesh(&'static str),
     /// An iterative solver did not settle within its bound of iterations.
     NotConverged(&'static str),

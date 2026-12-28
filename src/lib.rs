@@ -24,7 +24,7 @@ pub use climate::{ClimateConfig, ClimateLayer};
 pub use config::{WorldPreset, WorldgenConfig};
 pub use elevation::{ElevationConfig, ElevationLayer};
 pub use error::WorldgenError;
-pub use graph::{CellId, DEFAULT_JITTER, EdgeId, Latitudes, Tessellation, WorldGraph};
+pub use graph::{CellId, CellMesh, DEFAULT_JITTER, EdgeId, Latitudes, Tessellation, WorldGraph};
 pub use hydrology::{HydrologyConfig, HydrologyLayer};
 pub use progress::{
     BuildEvent, BuildStage, BuildStep, ClimateStep, ElevationStep, GraphStep, HydrologyStep,

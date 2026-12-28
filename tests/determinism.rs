@@ -3,9 +3,9 @@
 
 use serde::Serialize;
 use world_builder::{
-    BiomeConfig, BiomeLayer, ClimateConfig, ClimateLayer, DEFAULT_JITTER, ElevationConfig,
-    ElevationLayer, HydrologyConfig, HydrologyLayer, RegionConfig, RegionLayer, TectonicsConfig,
-    TectonicsLayer, Tessellation, WorldGraph,
+    BiomeConfig, BiomeLayer, CellId, CellMesh, ClimateConfig, ClimateLayer, DEFAULT_JITTER,
+    ElevationConfig, ElevationLayer, HydrologyConfig, HydrologyLayer, Latitudes, RegionConfig,
+    RegionLayer, TectonicsConfig, TectonicsLayer, Tessellation, WorldGraph,
 };
 
 /// FNV-1a of the JSON of `value`: JSON writes each float as its shortest exact decimal.
@@ -32,21 +32,29 @@ fn hashes_with(
     tectonics_config: &TectonicsConfig,
     config: &ClimateConfig,
 ) -> [u64; 8] {
+    let graph = WorldGraph::new(tessellation, 1, None).unwrap();
+    layer_hashes(&graph, tectonics_config, config)
+}
+
+/// Hashes of `graph` and of every layer generated on it.
+fn layer_hashes(
+    graph: &WorldGraph,
+    tectonics_config: &TectonicsConfig,
+    config: &ClimateConfig,
+) -> [u64; 8] {
     let seed = 1;
-    let graph = WorldGraph::new(tessellation, seed, None).unwrap();
-    let tectonics = TectonicsLayer::generate(&graph, tectonics_config, seed).unwrap();
+    let tectonics = TectonicsLayer::generate(graph, tectonics_config, seed).unwrap();
     let elevation =
-        ElevationLayer::generate(&graph, &tectonics, &ElevationConfig::default(), seed).unwrap();
-    let mut climate = ClimateLayer::generate(&graph, &elevation, config, seed).unwrap();
+        ElevationLayer::generate(graph, &tectonics, &ElevationConfig::default(), seed).unwrap();
+    let mut climate = ClimateLayer::generate(graph, &elevation, config, seed).unwrap();
     let first_climate = hash(&climate);
     let hydrology =
-        HydrologyLayer::generate(&graph, &elevation, &climate, &HydrologyConfig::default())
-            .unwrap();
+        HydrologyLayer::generate(graph, &elevation, &climate, &HydrologyConfig::default()).unwrap();
     climate
-        .update(&graph, &elevation, &hydrology, config)
+        .update(graph, &elevation, &hydrology, config)
         .unwrap();
     let biomes = BiomeLayer::generate(
-        &graph,
+        graph,
         &elevation,
         &climate,
         &hydrology,
@@ -54,7 +62,7 @@ fn hashes_with(
     )
     .unwrap();
     let regions = RegionLayer::generate(
-        &graph,
+        graph,
         &elevation,
         &hydrology,
         &biomes,
@@ -62,7 +70,7 @@ fn hashes_with(
     )
     .unwrap();
     [
-        hash(&graph),
+        hash(graph),
         hash(&tectonics),
         hash(&elevation),
         first_climate,
@@ -332,6 +340,72 @@ fn coarse_solvers_match_their_golden_hashes() {
             actual.map(|h| format!("{h:#018x}")),
             golden.map(|h| format!("{h:#018x}")),
             "{tessellation:?}: graph, tectonics, elevation, climate, hydrology, updated climate, biomes, regions"
+        );
+    }
+}
+
+/// An irregular planet and a round map, from the cells of built-in graphs.
+#[test]
+fn custom_meshes_match_their_golden_hashes() {
+    let max_cells = 3000;
+    let planet = Tessellation::GoldbergSphere {
+        max_cells,
+        jitter: DEFAULT_JITTER,
+    };
+    let map = Tessellation::VoronoiPlane {
+        max_cells,
+        aspect_ratio: 1.0,
+    };
+    let golden: [[u64; 8]; 2] = [
+        [
+            0xba5534c76b1b9705,
+            0x6459313ebbfd550a,
+            0xb014bf39be686146,
+            0xec2fbc34c516dc61,
+            0xa84434c499cd33e2,
+            0x50f619c6cd1515b1,
+            0x8536ad52fd21adc7,
+            0x92315a9f02e56c18,
+        ],
+        [
+            0xb8afb8e4eb805b62,
+            0x164b15dded8beb28,
+            0x1ca2f52d50f09ee7,
+            0xad0c91fdca0fc176,
+            0x3b7db18f1c17a744,
+            0x915bf395b542ecd8,
+            0x97fc12a75d2ecb89,
+            0xacd00d9b8080170a,
+        ],
+    ];
+    for (tessellation, golden) in [planet, map].into_iter().zip(golden) {
+        let source = WorldGraph::new(tessellation, 1, None).unwrap();
+        let mut mesh = CellMesh {
+            corners: source.dual_vertices().to_vec(),
+            ..CellMesh::default()
+        };
+        for (i, &p) in source.cell_position().iter().enumerate() {
+            if tessellation == planet || p.length() < 0.9 {
+                mesh.centers.push(p);
+                mesh.polygons
+                    .push(source.cell_polygon(CellId(i as u32)).to_vec());
+            }
+        }
+        if tessellation == planet {
+            for p in mesh.centers.iter_mut().chain(&mut mesh.corners) {
+                *p *= 1.0 + 0.1 * libm::sinf(3.0 * p.x);
+            }
+        }
+        let graph = WorldGraph::from_mesh(mesh, Latitudes::Surface).unwrap();
+        let actual = layer_hashes(
+            &graph,
+            &TectonicsConfig::default(),
+            &ClimateConfig::default(),
+        );
+        assert_eq!(
+            actual.map(|h| format!("{h:#018x}")),
+            golden.map(|h| format!("{h:#018x}")),
+            "mesh of {tessellation:?}: graph, tectonics, elevation, climate, hydrology, updated climate, biomes, regions"
         );
     }
 }

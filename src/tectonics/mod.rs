@@ -11,7 +11,7 @@ use rand_pcg::Pcg64;
 use serde::{Deserialize, Serialize};
 
 use crate::progress::{BuildStep, Progress, TectonicsStep};
-use crate::{CellId, Tessellation, WorldGraph, WorldgenError, par, seed};
+use crate::{CellId, WorldGraph, WorldgenError, par, seed};
 
 /// Upper bound of the numeric parameters: larger noise frequencies overflow the noise lattice.
 pub(crate) const MAX_PARAMETER: f32 = 1000.0;
@@ -200,13 +200,7 @@ impl TectonicsLayer {
             || partition::continentality(graph, config, continent_seed),
             || partition::grow_plates(graph, config, plate_setup),
         );
-        let spherical = matches!(
-            graph.tessellation(),
-            Tessellation::GoldbergSphere { .. }
-                | Tessellation::QuadSphere { .. }
-                | Tessellation::VoronoiSphere { .. }
-        );
-        let motion = if spherical {
+        let motion = if graph.is_sphere() {
             Motion::Euler(
                 (0..config.plate_count)
                     .map(|_| seed::unit_vector(&mut rng))
@@ -244,15 +238,15 @@ impl TectonicsLayer {
         self.plate_euler_pole.len().max(self.plate_velocity.len())
     }
 
-    /// Euler pole of each plate on spherical topologies, a unit angular velocity: the velocity
+    /// Euler pole of each plate on spherical topologies and custom planets, a unit angular velocity: the velocity
     /// at a point `p` of the unit sphere is `pole.cross(p)`. Empty on other topologies.
     pub fn plate_euler_pole(&self) -> &[Vec3] {
         &self.plate_euler_pole
     }
 
-    /// Unit velocity of each plate on planar and periodic topologies, as east and north
+    /// Unit velocity of each plate on every other topology, as east and north
     /// components of the tangent basis; on the torus, of the basis where it is not flipped.
-    /// Empty on spherical topologies.
+    /// Empty where plates have Euler poles.
     pub fn plate_velocity(&self) -> &[Vec2] {
         &self.plate_velocity
     }

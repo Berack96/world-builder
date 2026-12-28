@@ -4,9 +4,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::progress::Progress;
 use crate::{
-    BiomeLayer, BuildEvent, BuildStage, BuildStep, ClimateLayer, ElevationLayer, HydrologyLayer,
-    Latitudes, RegionLayer, TectonicsLayer, Tessellation, WorldGraph, WorldgenConfig,
-    WorldgenError,
+    BiomeLayer, BuildEvent, BuildStage, BuildStep, CellMesh, ClimateLayer, ElevationLayer,
+    HydrologyLayer, Latitudes, RegionLayer, TectonicsLayer, Tessellation, WorldGraph,
+    WorldgenConfig, WorldgenError,
 };
 
 /// Complete output of the planet generation.
@@ -30,11 +30,13 @@ pub struct GeneratedWorld {
     pub regions: RegionLayer,
 }
 
-/// Generates a [`GeneratedWorld`] from a tessellation, a seed and a [`WorldgenConfig`].
+/// Generates a [`GeneratedWorld`] from a tessellation or a custom mesh, a seed and a [`WorldgenConfig`].
 #[derive(Debug, Clone)]
 pub struct PlanetBuilder {
     seed: u64,
     tessellation: Tessellation,
+    /// Cells of the custom mesh, with [`Tessellation::Mesh`].
+    mesh: Option<CellMesh>,
     latitudes: Latitudes,
     config: WorldgenConfig,
     lloyd_iterations: Option<u32>,
@@ -46,9 +48,18 @@ impl PlanetBuilder {
         Self {
             seed,
             tessellation,
+            mesh: None,
             latitudes: Latitudes::default(),
             config: WorldgenConfig::default(),
             lloyd_iterations: None,
+        }
+    }
+
+    /// Builder on a custom `mesh`, as in [`WorldGraph::from_mesh`].
+    pub fn from_mesh(mesh: CellMesh, seed: u64) -> Self {
+        Self {
+            mesh: Some(mesh),
+            ..Self::new(Tessellation::Mesh, seed)
         }
     }
 
@@ -67,6 +78,7 @@ impl PlanetBuilder {
     }
 
     /// Overrides the number of Lloyd relaxation iterations, as in [`WorldGraph::new`].
+    /// Custom meshes are never relaxed.
     #[must_use]
     pub fn with_lloyd_relaxation(mut self, iterations: u32) -> Self {
         self.lloyd_iterations = Some(iterations);
@@ -78,8 +90,8 @@ impl PlanetBuilder {
     /// # Errors
     ///
     /// [`WorldgenError::InvalidParameter`] for out-of-range parameters, checked before the graph
-    /// is built where they do not depend on it, and any error of [`WorldGraph::new_with_latitudes`]
-    /// or of a stage.
+    /// is built where they do not depend on it, and any error of [`WorldGraph::new_with_latitudes`],
+    /// [`WorldGraph::from_mesh`] or of a stage.
     pub fn build(self) -> Result<GeneratedWorld, WorldgenError> {
         self.build_with_progress(|_| {})
     }
@@ -97,6 +109,7 @@ impl PlanetBuilder {
         let Self {
             seed,
             tessellation,
+            mesh,
             latitudes,
             config,
             lloyd_iterations,
@@ -106,13 +119,17 @@ impl PlanetBuilder {
         config.hydrology.validate()?;
         config.biomes.validate()?;
         config.regions.validate()?;
-        let graph = WorldGraph::new_with(
-            tessellation,
-            latitudes,
-            seed,
-            lloyd_iterations,
-            &mut Progress::new(&mut on_event, BuildStage::Graph, 2),
-        )?;
+        let mut progress = Progress::new(&mut on_event, BuildStage::Graph, 2);
+        let graph = match mesh {
+            Some(mesh) => WorldGraph::from_mesh_with(mesh, latitudes, &mut progress)?,
+            None => WorldGraph::new_with(
+                tessellation,
+                latitudes,
+                seed,
+                lloyd_iterations,
+                &mut progress,
+            )?,
+        };
         let tectonics = TectonicsLayer::generate_with(
             &graph,
             &config.tectonics,

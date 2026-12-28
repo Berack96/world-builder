@@ -198,6 +198,7 @@ fn topologies(out: &Path) -> Result<(), Box<dyn Error>> {
                 let turn = most_land(&world, |a| Vec3::new(libm::sinf(a), 0.0, -libm::cosf(a)));
                 ring(graph, &colors, 480, 336, turn)
             }
+            _ => unreachable!("the gallery has no other tessellation"),
         };
         image.save(&out.join(name).with_extension("png"))?;
     }
