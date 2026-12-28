@@ -127,6 +127,9 @@ assert_eq!(world.graph.tessellation(), Tessellation::Mesh);
 
 - Polygons are counterclockwise seen from above the ground, and north is towards `+Y`.
 - Lengths are in planet radii, like every distance in the configuration: a planet has a radius of about 1, a map spans about 2 from south to north.
+- On a much smaller map, scale `ClimateConfig::rain_distance` down with it. With the default of 0.3, a map of 10,000 cells spanning 0.2 gets too humid for the default biomes, and the build fails with ``invalid `biomes`: leave a cell without a biome``.
+- On a map with relief, up must not be `Y`, as with ground in the XZ plane: east would follow the slope of each cell, and winds and plates with it.
+- Between neighbors with normals more than 90° apart, as in a sharp overhang, the edge direction can point away from their side. The mesh is rejected if one center is straight above the other cell's.
 - A closed mesh that surrounds the origin is a planet: latitude is the angle seen from the origin, and plates rotate around it. On any other mesh latitude is linear in `y`, as on a flat map.
 - The mesh is fully checked, also when a saved graph is loaded: concave cells, inconsistent orientations (so also non-orientable surfaces), disconnected cells and the like return an error.
 - The climate is always solved on the mesh itself: `ClimateConfig::solver_cells` has no effect.

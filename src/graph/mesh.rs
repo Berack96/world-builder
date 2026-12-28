@@ -17,11 +17,15 @@ const ROUNDING: f64 = f32::EPSILON as f64;
 /// Smallest area of a cell, well above where the products of `f32` areas vanish.
 const MIN_AREA: f64 = 1e-20;
 
+/// Smallest side and distance between neighbors: their ratios stay finite and positive in `f32`.
+const MIN_LENGTH: f64 = 1e-18;
+
 /// Cells of any orientable surface, for [`WorldGraph::from_mesh`].
 ///
 /// Lengths are in planet radii, the unit of every distance in the configuration: a planet has a
 /// radius of about 1, a map spans about 2 from south to north. North is towards `+Y`, and
-/// coordinates are within ±1000.
+/// coordinates are within ±1000. On a map with relief, up must not be `Y`: east would follow the
+/// slope of each cell.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct CellMesh {
     /// Center of each cell, inside its polygon. Slopes and flows are most accurate when the line
@@ -41,7 +45,9 @@ impl WorldGraph {
     ///
     /// A closed mesh that surrounds the origin is a planet: latitude is the angle seen from the
     /// origin and plates rotate around it. On any other mesh latitude is linear in `y`, as on a
-    /// flat map. Overlaps between cells that are not neighbors are not detected.
+    /// flat map. Overlaps between cells that are not neighbors are not detected. Between
+    /// neighbors with normals more than 90° apart the edge direction can point away from their side,
+    /// and the mesh is rejected if one center is straight above the other cell's.
     ///
     /// # Errors
     ///
@@ -106,6 +112,11 @@ impl WorldGraph {
             // Corners closer than their rounding can coincide, as on the short sides of a fine
             // Voronoi diagram: such a side still has a length.
             let side = (x - y).length().max(ROUNDING * x.abs().max_element());
+            if side < MIN_LENGTH {
+                return Err(WorldgenError::DegenerateMesh(
+                    "two neighbors share a side of almost no length",
+                ));
+            }
             let twin = csr.twin(id).expect("the graph is undirected");
             if shapes[a as usize].0.dot(shapes[b as usize].0) < -1.0 + 1e-6 {
                 return Err(WorldgenError::DegenerateMesh(
@@ -121,7 +132,13 @@ impl WorldGraph {
                         "a neighbor is straight above a cell or on its center",
                     ));
                 }
-                edge_distance[e] = chord.length() as f32;
+                let distance = chord.length();
+                if distance < MIN_LENGTH {
+                    return Err(WorldgenError::DegenerateMesh(
+                        "the centers of two neighbors almost coincide",
+                    ));
+                }
+                edge_distance[e] = distance as f32;
                 edge_shared_length[e] = side as f32;
                 edge_direction[e] = direction.as_vec3();
             }

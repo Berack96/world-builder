@@ -389,6 +389,45 @@ fn invalid_meshes_are_rejected() {
     assert!(WorldGraph::new(Tessellation::Mesh, 1, None).is_err());
 }
 
+/// Lengths with ratios out of the `f32` range are rejected, also on load; the pipeline is finite
+/// just above them.
+#[test]
+fn almost_no_length_between_neighbors_is_rejected() {
+    let mesh = |distance: f32, side: f32| {
+        let mut mesh = two_squares();
+        for p in mesh.centers.iter_mut().chain(&mut mesh.corners) {
+            p.x -= 1.0;
+        }
+        mesh.centers[0] = Vec3::new(-0.5 * distance, 0.2 * side, 0.0);
+        mesh.centers[1] = Vec3::new(0.5 * distance, 0.2 * side, 0.0);
+        mesh.corners[4].y = side;
+        mesh
+    };
+    let mut config = WorldgenConfig::default();
+    config.tectonics.plate_count = 2;
+    let valid = serde_json::to_value(graph(mesh(1.0, 1.0))).unwrap();
+    for (short, distance, side) in [
+        ("almost coincide", 1e-38, 1.0),
+        ("almost no length", 1.0, 1e-44),
+    ] {
+        let mesh = mesh(distance, side);
+        let mut json = valid.clone();
+        json["cell_position"] = serde_json::to_value(&mesh.centers).unwrap();
+        json["dual_vertices"] = serde_json::to_value(&mesh.corners).unwrap();
+        let error = WorldGraph::from_mesh(mesh, Latitudes::Surface).unwrap_err();
+        assert!(error.to_string().contains(short), "{error}");
+        let error = serde_json::from_value::<WorldGraph>(json).unwrap_err();
+        assert!(error.to_string().contains(short), "{error}");
+    }
+    for (distance, side) in [(2e-18, 1.0), (1.0, 2e-18)] {
+        let world = PlanetBuilder::from_mesh(mesh(distance, side), 1)
+            .with_config(config.clone())
+            .build()
+            .unwrap();
+        assert!(is_finite(&world), "{distance} {side}");
+    }
+}
+
 /// The band of a Möbius strip closes with the orientation reversed.
 #[test]
 fn a_non_orientable_mesh_is_rejected() {
